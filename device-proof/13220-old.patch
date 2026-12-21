@@ -1,0 +1,131 @@
+diff --git a/apps/android/app/src/main/AndroidManifest.xml b/apps/android/app/src/main/AndroidManifest.xml
+index c3371c08d6..1aa5fbd219 100644
+--- a/apps/android/app/src/main/AndroidManifest.xml
++++ b/apps/android/app/src/main/AndroidManifest.xml
+@@ -36,6 +36,7 @@
+         android:roundIcon="@mipmap/ic_launcher_round"
+         android:label="${ardiaLabel}"
+         android:supportsRtl="true"
++        android:networkSecurityConfig="@xml/network_security_config"
+         android:usesCleartextTraffic="true"
+         android:enableOnBackInvokedCallback="true"
+         android:theme="@style/ArdiaRust">
+diff --git a/apps/android/app/src/main/res/xml/network_security_config.xml b/apps/android/app/src/main/res/xml/network_security_config.xml
+new file mode 100644
+index 0000000000..e771d8e083
+--- /dev/null
++++ b/apps/android/app/src/main/res/xml/network_security_config.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="utf-8"?>
++<network-security-config>
++    <base-config cleartextTrafficPermitted="true">
++        <trust-anchors>
++            <certificates src="system" />
++            <certificates src="user" />
++        </trust-anchors>
++    </base-config>
++    <domain-config cleartextTrafficPermitted="false">
++        <domain includeSubdomains="true">ardia.dev</domain>
++        <domain includeSubdomains="true">chatgpt.com</domain>
++        <domain includeSubdomains="true">github.com</domain>
++        <domain includeSubdomains="true">googleapis.com</domain>
++        <domain includeSubdomains="true">openai.com</domain>
++        <domain includeSubdomains="true">release-assets.githubusercontent.com</domain>
++        <trust-anchors>
++            <certificates src="system" />
++        </trust-anchors>
++    </domain-config>
++</network-security-config>
+diff --git a/apps/android/app/src/test/kotlin/com/ardia/android/system/NetworkSecurityConfigTest.kt b/apps/android/app/src/test/kotlin/com/ardia/android/system/NetworkSecurityConfigTest.kt
+new file mode 100644
+index 0000000000..73331f412b
+--- /dev/null
++++ b/apps/android/app/src/test/kotlin/com/ardia/android/system/NetworkSecurityConfigTest.kt
+@@ -0,0 +1,72 @@
++package com.ardia.android.system
++
++import java.io.File
++import javax.xml.parsers.DocumentBuilderFactory
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.w3c.dom.Element
++
++class NetworkSecurityConfigTest {
++    private val android = "http://schemas.android.com/apk/res/android"
++
++    private fun xml(path: String): Element =
++        DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().parse(File(path)).documentElement
++
++    private fun Element.children(tag: String): List<Element> =
++        (0 until childNodes.length).map(childNodes::item).filterIsInstance<Element>().filter { it.tagName == tag }
++
++    private fun Element.trusted(): List<String> =
++        children("trust-anchors").single().children("certificates").map { it.getAttribute("src") }.sorted()
++
++    private val policy = xml("src/main/res/xml/network_security_config.xml")
++    private val pages = policy.children("base-config").single()
++    private val services = policy.children("domain-config").single()
++
++    @Test
++    fun everyBuildUsesThePolicy() {
++        val application = xml("src/main/AndroidManifest.xml").children("application").single()
++        assertEquals("@xml/network_security_config", application.getAttributeNS(android, "networkSecurityConfig"))
++        val others = File("src").walkTopDown().filter { it.name == "AndroidManifest.xml" && it.parentFile.name != "main" }.toList()
++        assertTrue(others.isNotEmpty())
++        for (manifest in others) assertFalse(manifest.path, "networkSecurityConfig" in manifest.readText())
++    }
++
++    @Test
++    fun pagesKeepHttpAndTrustCertificatesThePersonInstalled() {
++        assertEquals("true", pages.getAttribute("cleartextTrafficPermitted"))
++        assertEquals(listOf("system", "user"), pages.trusted())
++    }
++
++    @Test
++    fun ardiasOwnServicesNeedHttpsAndSystemCertificates() {
++        assertEquals("false", services.getAttribute("cleartextTrafficPermitted"))
++        assertEquals(listOf("system"), services.trusted())
++        val domains = services.children("domain")
++        for (domain in domains) assertEquals(domain.textContent, "true", domain.getAttribute("includeSubdomains"))
++        assertEquals(
++            listOf("ardia.dev", "chatgpt.com", "github.com", "googleapis.com", "openai.com", "release-assets.githubusercontent.com"),
++            domains.map { it.textContent.trim() }.sorted(),
++        )
++    }
++
++    @Test
++    fun everyServiceAddressInTheClientsIsCovered() {
++        val shared = "../../../packages/phone/android/src/main/java/com/ardia"
++        val clients = listOf(
++            "src/main/kotlin/com/ardia/android/telemetry/TelemetryFields.kt",
++            "src/main/kotlin/com/ardia/android/update/ReleaseCheck.kt",
++            "src/main/kotlin/com/ardia/android/chatgpt/ChatGPTAccount.kt",
++            "$shared/chatgpt/ChatGPTAuth.kt",
++            "$shared/sync/GoogleDriveClient.kt",
++            "$shared/talk/TalkVoicePack.kt",
++        )
++        val domains = services.children("domain").map { it.textContent.trim() }
++        for (path in clients) {
++            val hosts = Regex("""https://([a-z0-9-]+(?:\.[a-z0-9-]+)+)""").findAll(File(path).readText()).map { it.groupValues[1] }.toSet()
++            assertTrue(path, hosts.isNotEmpty())
++            for (host in hosts) assertTrue("$path calls $host", domains.any { host == it || host.endsWith(".$it") })
++        }
++    }
++}
+diff --git a/apps/browser/src/boundaries.json b/apps/browser/src/boundaries.json
+index 940acd195b..041e7048a3 100644
+--- a/apps/browser/src/boundaries.json
++++ b/apps/browser/src/boundaries.json
+@@ -1636,6 +1636,10 @@
+       "source": "page",
+       "guard": "Android's base-config permits HTTP and trusts system and user-installed CAs for normal and Incognito WebViews and native clients using platform trust. The domain-config requires HTTPS and system CAs only for Ardia telemetry, OpenAI and ChatGPT accounts, Google Drive sync and GitHub releases, including subdomains, in both WebViews and native clients. Android verifies chains, hostnames and validity. WebViewPageClient cancels reported SSL errors unless the error URL's normalized host and port and the leaf certificate's SHA-256 fingerprint match an in-memory session exception for that tab's normal or Incognito side (approved only after Show Details and a refusal-token-bound Visit Website confirmation); when letting a match through it clears WebView's host-wide SSL preferences so other ports and certificates still hit onReceivedSslError and get default cancellation, marks the host as insecure for the session, and drops Incognito exceptions when private browsing ends.",
+       "checks": [
++        "apps/android/app/src/main/AndroidManifest.xml#android:networkSecurityConfig",
++        "apps/android/app/src/main/res/xml/network_security_config.xml#trust-anchors",
++        "apps/android/app/src/main/res/xml/network_security_config.xml#domain-config",
++        "apps/android/app/src/test/kotlin/com/ardia/android/system/NetworkSecurityConfigTest.kt#fun ardiasOwnServicesNeedHttpsAndSystemCertificates",
+         "packages/phone/android/src/main/java/com/ardia/browser/WebViewPageClients.kt#override fun onReceivedSslError",
+         "packages/phone/android/src/main/java/com/ardia/browser/CertificateExceptions.kt#fun letsThrough",
+         "packages/phone/android/src/main/java/com/ardia/browser/CertificateExceptions.kt#fun forgetPrivate",

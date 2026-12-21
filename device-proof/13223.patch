@@ -1,0 +1,289 @@
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/ArdiaRustApp.kt b/apps/android/app/src/main/kotlin/com/ardia/android/ArdiaRustApp.kt
+index 8fcb3932d5..730d84d860 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/ArdiaRustApp.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/ArdiaRustApp.kt
+@@ -88,6 +88,7 @@ class ArdiaRustApp : Application(), SyncOwner {
+                 val browser = Browser(this@ArdiaRustApp, store, engine, downloads, pictures, scope)
+                 browser.blocking.startPreparing()
+                 engine.warmUp()
++                browser.clearLeftFromLastSession()
+                 browser.start()
+                 browser
+             } catch (error: Throwable) {
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt b/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt
+index eac8f0cbac..8895169a85 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt
+@@ -90,7 +90,10 @@ class MainActivity : ComponentActivity() {
+     private fun attach(ready: Browser) {
+         browser = ready
+         ready.attachActivity(this)
+-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) ready.engine.hostStarted()
++        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
++            ready.engine.hostStarted()
++            ready.becameActive()
++        }
+         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) ready.engine.enterFront()
+         lifecycleScope.launch {
+             repeatOnLifecycle(Lifecycle.State.STARTED) {
+@@ -278,6 +281,7 @@ class MainActivity : ComponentActivity() {
+         away = false
+         super.onStart()
+         browser?.engine?.hostStarted()
++        browser?.becameActive()
+     }
+ 
+     override fun onResume() {
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt b/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt
+index 7c665324ab..d4e96b07a2 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt
+@@ -758,36 +758,55 @@ class Browser(
+         }
+     }
+ 
+-    suspend fun clearBrowsingData(fromMs: Long?, history: Boolean, cookies: Boolean, cache: Boolean) {
+-        if (history) {
+-            runCatching {
+-                if (fromMs == null) store.history.clear() else store.history.deleteRange(fromMs, System.currentTimeMillis())
+-            }
+-        }
++    suspend fun clearBrowsingData(fromMs: Long?, history: Boolean, cookies: Boolean, cache: Boolean): Boolean {
++        val historyGone = !history || runCatching {
++            if (fromMs == null) store.history.clear() else store.history.deleteRange(fromMs, System.currentTimeMillis())
++        }.isSuccess
+         val kinds = buildSet {
+             if (cookies) add(WebsiteDataKind.CookiesAndSiteData)
+             if (cache) add(WebsiteDataKind.Cache)
+         }
+-        if (kinds.isNotEmpty()) runCatching { engine.clearWebsiteData(kinds) }
+-        if (cache) runCatching { com.ardia.android.ui.FaviconCache.clear() }
++        val siteDataGone = kinds.isEmpty() || runCatching { engine.clearWebsiteData(kinds) }.isSuccess
++        val iconsGone = !cache || runCatching { com.ardia.android.ui.FaviconCache.clear() }.isSuccess
++        return historyGone && siteDataGone && iconsGone
+     }
+ 
++    private val exitClear = ExitClear(
++        enabled = { store.flag(SettingKey.CLEAR_DATA_ON_EXIT) },
++        pending = { store.flag(SettingKey.CLEAR_DATA_ON_EXIT_PENDING) },
++        mark = { store.setFlag(SettingKey.CLEAR_DATA_ON_EXIT_PENDING, it) },
++        clear = ::forgetEverything,
++    )
++
++    fun becameActive() = exitClear.becameActive()
++
++    fun setClearsDataOnExit(on: Boolean) {
++        store.setFlag(SettingKey.CLEAR_DATA_ON_EXIT, on)
++        exitClear.changed(on)
++    }
++
++    suspend fun clearLeftFromLastSession() = exitClear.launched()
++
+     suspend fun clearOnLeaving() {
+-        if (!store.flag(SettingKey.CLEAR_DATA_ON_EXIT)) return
+-        NativeTelemetry.count(Counted.DataClearedOnLeaving)
++        if (store.flag(SettingKey.CLEAR_DATA_ON_EXIT)) NativeTelemetry.count(Counted.DataClearedOnLeaving)
++        exitClear.left()
++    }
++
++    private suspend fun forgetEverything(): Boolean {
+         endPeek(lingers = false)
+         reading.closeResearch()
+         reading.closeReader()
+         reading.closeSummary()
+         val ids = (store.snapshot.value.open + store.snapshot.value.privates).map { it.id }
+-        store.apply(TabAction.ForgetAll)
++        val tabsGone = store.apply(TabAction.ForgetAll) != null
+         ids.forEach { forgetPage(it); pictures.forget(it) }
+-        clearBrowsingData(null, history = true, cookies = true, cache = true)
++        val dataGone = clearBrowsingData(null, history = true, cookies = true, cache = true)
+         surfaceState.value = Surface.Start
+         searchState.value = null
+         libraryState.value = null
+         settingsState.value = false
+         archiveState.value = false
++        return tabsGone && dataGone
+     }
+ 
+     fun persistShown() {
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/browse/ExitClear.kt b/apps/android/app/src/main/kotlin/com/ardia/android/browse/ExitClear.kt
+new file mode 100644
+index 0000000000..70bd0e8353
+--- /dev/null
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/browse/ExitClear.kt
+@@ -0,0 +1,38 @@
++package com.ardia.android.browse
++
++import kotlinx.coroutines.withTimeoutOrNull
++
++internal class ExitClear(
++    private val enabled: () -> Boolean,
++    private val pending: () -> Boolean,
++    private val mark: (Boolean) -> Unit,
++    private val clear: suspend () -> Boolean,
++) {
++    private var visits = 0
++
++    fun becameActive() {
++        visits += 1
++        if (enabled()) markAs(true)
++    }
++
++    suspend fun left() {
++        if (!enabled()) return
++        markAs(true)
++        val visit = visits
++        if (clear() && visit == visits) markAs(false)
++    }
++
++    suspend fun launched() {
++        if (enabled() && pending() && withTimeoutOrNull(LONGEST_LAUNCH_MILLIS) { clear() } == true) markAs(false)
++    }
++
++    fun changed(on: Boolean) = markAs(on)
++
++    private fun markAs(next: Boolean) {
++        if (pending() != next) mark(next)
++    }
++
++    companion object {
++        const val LONGEST_LAUNCH_MILLIS = 15_000L
++    }
++}
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/ui/SettingsPanes.kt b/apps/android/app/src/main/kotlin/com/ardia/android/ui/SettingsPanes.kt
+index 1677781c6c..11aa2401c9 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/ui/SettingsPanes.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/ui/SettingsPanes.kt
+@@ -164,7 +164,7 @@ internal fun GeneralPane(browser: Browser, open: (SettingsPane) -> Unit) {
+                 "Clear Data on Exit",
+                 clearsOnExit,
+                 leading = { SettingsIconBadge(ArdiaSymbols.handRaisedFill, SettingsBadgeTints.pink) },
+-            ) { browser.store.setFlag(SettingKey.CLEAR_DATA_ON_EXIT, it) }
++            ) { browser.setClearsDataOnExit(it) }
+         }
+         usageSharingRows(browser) { open(SettingsPane.WhatsSent) }
+     }
+diff --git a/apps/android/app/src/test/kotlin/com/ardia/android/browse/ExitClearTest.kt b/apps/android/app/src/test/kotlin/com/ardia/android/browse/ExitClearTest.kt
+new file mode 100644
+index 0000000000..5a0e62b5fa
+--- /dev/null
++++ b/apps/android/app/src/test/kotlin/com/ardia/android/browse/ExitClearTest.kt
+@@ -0,0 +1,118 @@
++package com.ardia.android.browse
++
++import java.io.File
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.awaitCancellation
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.test.currentTime
++import kotlinx.coroutines.test.runCurrent
++import kotlinx.coroutines.test.runTest
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class ExitClearTest {
++    private enum class Step { Visit, Leave, LeaveFails, Killed, TurnOn, TurnOff }
++
++    private class Phone {
++        var enabled = false
++        var pending = false
++        var data = false
++        var clears = 0
++        var succeeds = true
++        var app = start()
++
++        fun start() = ExitClear({ enabled }, { pending }, { pending = it }) {
++            clears++
++            if (succeeds) data = false
++            succeeds
++        }
++
++        suspend fun take(step: Step) {
++            when (step) {
++                Step.Visit -> {
++                    app.becameActive()
++                    data = true
++                }
++                Step.Leave -> app.left()
++                Step.LeaveFails -> {
++                    succeeds = false
++                    app.left()
++                    succeeds = true
++                }
++                Step.Killed -> {
++                    app = start()
++                    app.launched()
++                }
++                Step.TurnOn -> {
++                    enabled = true
++                    app.changed(true)
++                }
++                Step.TurnOff -> {
++                    enabled = false
++                    app.changed(false)
++                }
++            }
++        }
++    }
++
++    @Test
++    fun noOrderOfVisitsExitsAndKillsKeepsAnOldSession() = runTest {
++        val steps = Step.entries
++        var orders = 0
++        repeat(steps.size * steps.size * steps.size * steps.size * steps.size) { index ->
++            val phone = Phone()
++            var rest = index
++            val taken = List(5) { steps[rest % steps.size].also { rest /= steps.size } }
++            for ((at, step) in taken.withIndex()) {
++                val before = phone.clears
++                phone.take(step)
++                val order = taken.take(at + 1).toString()
++                if (phone.enabled && step in setOf(Step.Leave, Step.Killed)) assertFalse(order, phone.data)
++                if (!phone.enabled) assertEquals(order, before, phone.clears)
++                if (!phone.enabled) assertFalse(order, phone.pending)
++                if (phone.enabled && phone.data) assertTrue(order, phone.pending)
++            }
++            orders++
++        }
++        assertEquals(7776, orders)
++    }
++
++    @Test
++    fun aFinishedExitLeavesNothingToDoAtLaunch() = runTest {
++        val phone = Phone()
++        for (step in listOf(Step.TurnOn, Step.Visit, Step.Leave, Step.Killed)) phone.take(step)
++        assertEquals(1, phone.clears)
++    }
++
++    @Test
++    fun comingBackWhileItClearsKeepsTheNewVisitPending() = runTest {
++        var pending = false
++        val finished = CompletableDeferred<Boolean>()
++        val app = ExitClear({ true }, { pending }, { pending = it }) { finished.await() }
++        app.becameActive()
++        launch { app.left() }
++        runCurrent()
++        app.becameActive()
++        finished.complete(true)
++        runCurrent()
++        assertTrue(pending)
++    }
++
++    @Test
++    fun aStuckClearNeverHoldsTheLaunchAndIsTriedAgain() = runTest {
++        var pending = true
++        ExitClear({ true }, { pending }, { pending = it }) { awaitCancellation() }.launched()
++        assertEquals(ExitClear.LONGEST_LAUNCH_MILLIS, currentTime)
++        assertTrue(pending)
++    }
++
++    @Test
++    fun theLastSessionIsClearedBeforeItsTabsAreShown() {
++        val app = File("src/main/kotlin/com/ardia/android/ArdiaRustApp.kt").readText()
++        assertTrue(app.indexOf("browser.clearLeftFromLastSession()") in 0 until app.indexOf("browser.start()"))
++        val activity = File("src/main/kotlin/com/ardia/android/MainActivity.kt").readText()
++        assertEquals(2, Regex("""becameActive\(\)""").findAll(activity).count())
++    }
++}

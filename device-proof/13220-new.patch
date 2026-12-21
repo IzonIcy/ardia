@@ -1,0 +1,1456 @@
+diff --git a/apps/android/app/src/main/AndroidManifest.xml b/apps/android/app/src/main/AndroidManifest.xml
+index c3371c08d6..1aa5fbd219 100644
+--- a/apps/android/app/src/main/AndroidManifest.xml
++++ b/apps/android/app/src/main/AndroidManifest.xml
+@@ -36,6 +36,7 @@
+         android:roundIcon="@mipmap/ic_launcher_round"
+         android:label="${ardiaLabel}"
+         android:supportsRtl="true"
++        android:networkSecurityConfig="@xml/network_security_config"
+         android:usesCleartextTraffic="true"
+         android:enableOnBackInvokedCallback="true"
+         android:theme="@style/ArdiaRust">
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt b/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt
+index 7c665324ab..0a61491243 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt
+@@ -540,6 +540,7 @@ class Browser(
+ 
+     private fun clearPrivateSession() {
+         clearPrivateSessionState(downloads.prompts, NightShadeController.of(store))
++        com.ardia.android.ui.FaviconCache.privateBrowsingEnded()
+         reading.privateBrowsingEnded()
+     }
+ 
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/chatgpt/ChatGPTHttp.kt b/apps/android/app/src/main/kotlin/com/ardia/android/chatgpt/ChatGPTHttp.kt
+index ab99eb09da..d656118a80 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/chatgpt/ChatGPTHttp.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/chatgpt/ChatGPTHttp.kt
+@@ -1,5 +1,6 @@
+ package com.ardia.android.chatgpt
+ 
++import com.ardia.browser.SystemTrust
+ import com.ardia.chatgpt.ChatGPTFailure
+ import java.io.IOException
+ import java.util.concurrent.TimeUnit
+@@ -19,7 +20,7 @@ object ChatGPTHttp {
+     private const val MAXIMUM_BODY_BYTES = 1024L * 1024
+ 
+     private val base: OkHttpClient by lazy {
+-        OkHttpClient.Builder()
++        SystemTrust.client()
+             .followRedirects(false)
+             .followSslRedirects(false)
+             .cookieJar(CookieJar.NO_COOKIES)
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/telemetry/NativeTelemetry.kt b/apps/android/app/src/main/kotlin/com/ardia/android/telemetry/NativeTelemetry.kt
+index a83901b8a8..ef95aaf963 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/telemetry/NativeTelemetry.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/telemetry/NativeTelemetry.kt
+@@ -12,6 +12,7 @@ import com.ardia.android.BuildConfig
+ import com.ardia.android.core.CoreStore
+ import com.ardia.android.core.ExpoDatabase
+ import com.ardia.android.core.ExpoUpgradeReport
++import com.ardia.browser.SystemTrust
+ import com.ardia.mobile.SettingKey
+ import com.ardia.mobile.SettingValue
+ import com.ardia.phone.PendingCounts
+@@ -36,7 +37,9 @@ import okhttp3.OkHttpClient
+ import okhttp3.Request
+ import okhttp3.RequestBody.Companion.toRequestBody
+ 
+-class HttpPoster(private val client: OkHttpClient) : Poster {
++class HttpPoster(private val timeoutSeconds: Long) : Poster {
++    private val client: OkHttpClient by lazy { SystemTrust.client().callTimeout(timeoutSeconds, TimeUnit.SECONDS).build() }
++
+     override fun start(body: String): PostCall {
+         val request = Request.Builder()
+             .url(LOGS_URL)
+@@ -104,10 +107,9 @@ object NativeTelemetry {
+     fun start(app: Application, store: CoreStore, scope: CoroutineScope) {
+         if (gate != null) return
+         val saved = PreferencesTelemetryStore(app)
+-        val client = OkHttpClient.Builder().callTimeout(POST_TIMEOUT_S, TimeUnit.SECONDS).build()
+         val started = TelemetryGate(
+             store = saved,
+-            poster = HttpPoster(client),
++            poster = HttpPoster(POST_TIMEOUT_S),
+             scheduler = ExecutorScheduler(),
+             canPost = { !BuildConfig.DEBUG && BuildConfig.APPLICATION_ID == STORE_APPLICATION_ID },
+             newId = { UUID.randomUUID().toString() },
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/ui/MiniPlayer.kt b/apps/android/app/src/main/kotlin/com/ardia/android/ui/MiniPlayer.kt
+index ba93f62f39..6e430482c9 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/ui/MiniPlayer.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/ui/MiniPlayer.kt
+@@ -273,15 +273,16 @@ fun MiniPlayerBeside(browser: Browser, view: MiniPlayerView, visible: Boolean) {
+ private fun Artwork(media: PageMediaSessionItem, tab: Tab?, size: Dp, shape: Shape) {
+     val scheme = MaterialTheme.colorScheme
+     val art = MiniPlayerRules.artwork(media)
+-    var image by remember(art) { mutableStateOf<ImageBitmap?>(art?.let(FaviconCache::cached)) }
++    val isPrivate = tab?.isPrivate != false
+     val longestSide = with(LocalDensity.current) { size.roundToPx() * 2 }
+-    LaunchedEffect(art) { if (art != null && image == null) image = FaviconCache.load(art, longestSide) }
++    var image by remember(art, longestSide, isPrivate) { mutableStateOf<ImageBitmap?>(art?.let { FaviconCache.cached(it, longestSide, isPrivate) }) }
++    LaunchedEffect(art, longestSide, isPrivate) { if (art != null && image == null) image = FaviconCache.load(art, longestSide, isPrivate) }
+     Box(Modifier.size(size).clip(shape).background(scheme.onSurface.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+         val shown = image
+         if (shown != null) {
+             Image(shown, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(size))
+         } else {
+-            Favicon(tab?.faviconUrl, tab?.url, size * 0.55f, isPrivate = tab?.isPrivate == true)
++            Favicon(tab?.faviconUrl, tab?.url, size * 0.55f, isPrivate = isPrivate)
+         }
+     }
+ }
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt b/apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt
+index f92c93b392..a3646ee1fd 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt
+@@ -1,6 +1,6 @@
+ package com.ardia.android.ui
+ 
+-import android.graphics.BitmapFactory
++import android.content.ComponentCallbacks2
+ import android.util.LruCache
+ import androidx.compose.foundation.Image
+ import androidx.compose.foundation.background
+@@ -38,16 +38,24 @@ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+ import com.ardia.browser.BrowserUrl
+ import com.ardia.browser.ImageTrim
++import com.ardia.design.FaviconAnswer
++import com.ardia.design.FaviconPixels
++import com.ardia.design.HttpFaviconFetcher
++import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.CoroutineStart
+ import kotlinx.coroutines.Deferred
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.async
+-import okhttp3.OkHttpClient
+-import okhttp3.Request
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.withContext
++import okhttp3.Cache
+ import androidx.compose.ui.platform.LocalDensity
++import java.io.File
+ import java.util.concurrent.ConcurrentHashMap
+-import java.util.concurrent.TimeUnit
+ import com.ardia.design.Corners
+ 
+ object Bar {
+@@ -110,104 +118,102 @@ fun BarIconButton(
+     }
+ }
+ 
+-object FaviconCache {
++class PageImageCache(
++    private val decode: (ByteArray, Int) -> ImageBitmap? = { bytes, side -> FaviconPixels.decode(bytes, side)?.asImageBitmap() },
++    private val newFetcher: () -> HttpFaviconFetcher,
++) {
++    private class Session(newFetcher: () -> HttpFaviconFetcher) {
++        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++        val fetcher by lazy(newFetcher)
++        val missing: MutableSet<String> = ConcurrentHashMap.newKeySet()
++        val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
++    }
++
+     private val memory = LruCache<String, ImageBitmap>(128)
+     private val images = ImageTrim(memory::evictAll)
+ 
+-    fun trimImages(level: Int) = images.trim(level)
+-
+-    private val missing = HashSet<String>()
+-    private val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+-    @Volatile
+-    private var diskCacheDir: java.io.File? = null
+     @Volatile
+-    private var httpCache: okhttp3.Cache? = null
+-    private val client by lazy {
+-        OkHttpClient.Builder()
+-            .callTimeout(8, TimeUnit.SECONDS)
+-            .apply {
+-                diskCacheDir?.let { dir ->
+-                    val disk = okhttp3.Cache(dir, 8L * 1024 * 1024)
+-                    httpCache = disk
+-                    cache(disk)
+-                }
+-            }
+-            .build()
+-    }
+-    private val privateClient by lazy {
+-        OkHttpClient.Builder()
+-            .callTimeout(8, TimeUnit.SECONDS)
+-            .build()
+-    }
++    private var session = Session(newFetcher)
+ 
+-    fun install(context: android.content.Context) {
+-        diskCacheDir = java.io.File(context.cacheDir, "favicons")
+-    }
++    fun trimImages(level: Int) = images.trim(level)
+ 
+-    suspend fun clear() {
+-        trimImages(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+-        synchronized(missing) { missing.clear() }
+-        kotlinx.coroutines.withContext(Dispatchers.IO) {
+-            val active = httpCache
+-            if (active != null) {
+-                runCatching { active.evictAll() }
+-            } else {
+-                runCatching { diskCacheDir?.listFiles()?.forEach { it.deleteRecursively() } }
+-            }
+-        }
++    fun forget() {
++        val ended = session
++        session = Session(newFetcher)
++        ended.scope.cancel()
++        trimImages(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+     }
+ 
+-    private fun keyOf(url: String, longestSide: Int): String = if (longestSide > 0) "$url#$longestSide" else url
++    private fun keyOf(url: String, longestSide: Int): String = "$url#$longestSide"
+ 
+-    fun cached(url: String, longestSide: Int = 0): ImageBitmap? = memory.get(keyOf(url, longestSide)) ?: memory.get(url)
++    fun cached(url: String, longestSide: Int): ImageBitmap? = memory.get(keyOf(url, longestSide))
+ 
+-    suspend fun load(url: String, longestSide: Int = 0, isPrivate: Boolean = false): ImageBitmap? {
++    suspend fun load(url: String, longestSide: Int): ImageBitmap? {
+         val key = keyOf(url, longestSide)
+         cached(url, longestSide)?.let { return it }
+-        if (!isPrivate && synchronized(missing) { key in missing }) return null
+         val started = images.generation
+-        val flightKey = if (isPrivate) "private:$key" else key
+-        val http = if (isPrivate) privateClient else client
+-        val deferred = inFlight.computeIfAbsent(flightKey) {
+-            ioScope.async {
+-                try {
+-                    var permanentlyMissing = false
+-                    val loaded = runCatching {
+-                        http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+-                            if (!response.isSuccessful) {
+-                                if (response.code in 400..499) permanentlyMissing = true
+-                                return@use null
+-                            }
+-                            val bytes = response.body?.bytes() ?: return@use null
+-                            if (bytes.size > MOST_BYTES) return@use null
+-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, sampledFor(bytes, longestSide))?.asImageBitmap()
+-                        }
+-                    }.getOrNull()
+-                    if (loaded != null) {
+-                        images.retain(started) { memory.put(key, loaded) }
+-                    } else if (permanentlyMissing && !isPrivate) {
+-                        synchronized(missing) { missing.add(key) }
+-                    }
+-                    loaded
+-                } finally {
+-                    inFlight.remove(flightKey)
+-                }
++        val owner = session
++        if (url in owner.missing) return null
++        val deferred = owner.inFlight.computeIfAbsent(key) {
++            owner.scope.async(start = CoroutineStart.LAZY) { fetch(owner, url, longestSide, started) }
++        }
++        deferred.invokeOnCompletion { owner.inFlight.remove(key, deferred) }
++        val image = try {
++            deferred.await()
++        } catch (ended: CancellationException) {
++            currentCoroutineContext().ensureActive()
++            null
++        }
++        return image.takeIf { owner === session }
++    }
++
++    private suspend fun fetch(owner: Session, url: String, longestSide: Int, started: Long): ImageBitmap? {
++        val answer = owner.fetcher.answer(url)
++        currentCoroutineContext().ensureActive()
++        return when (answer) {
++            is FaviconAnswer.Found -> runCatching { decode(answer.bytes, longestSide) }.getOrNull()
++                ?.also { image -> images.retain(started) { memory.put(keyOf(url, longestSide), image) } }
++            FaviconAnswer.Gone -> {
++                owner.missing.add(url)
++                null
+             }
++            FaviconAnswer.Unreachable -> null
+         }
+-        return deferred.await()
+     }
++}
++
++object FaviconCache {
++    @Volatile
++    private var diskCacheDir: File? = null
++    private var httpCache: Cache? = null
++    private val regular = PageImageCache { HttpFaviconFetcher(cache = disk()) }
++    private val privately = PageImageCache { HttpFaviconFetcher() }
++
++    @Synchronized
++    private fun disk(): Cache? = httpCache ?: diskCacheDir?.let { Cache(it, 8L * 1024 * 1024) }?.also { httpCache = it }
++
++    private fun imagesFor(isPrivate: Boolean): PageImageCache = if (isPrivate) privately else regular
+ 
+-    private fun sampledFor(bytes: ByteArray, longestSide: Int): BitmapFactory.Options? {
+-        if (longestSide <= 0) return null
+-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+-        var sample = 1
+-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= longestSide) sample *= 2
+-        return BitmapFactory.Options().apply { inSampleSize = sample }
++    fun install(context: android.content.Context) {
++        diskCacheDir = File(context.cacheDir, "favicons")
++    }
++
++    fun trimImages(level: Int) {
++        regular.trimImages(level)
++        privately.trimImages(level)
++    }
++
++    fun privateBrowsingEnded() = privately.forget()
++
++    suspend fun clear() {
++        regular.forget()
++        privately.forget()
++        withContext(Dispatchers.IO) { runCatching { disk()?.evictAll() } }
+     }
+ 
+-    private const val MOST_BYTES = 512 * 1024
++    fun cached(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).cached(url, longestSide)
++
++    suspend fun load(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).load(url, longestSide)
+ }
+ 
+ fun fallbackFavicon(pageUrl: String?): String? {
+@@ -221,9 +227,9 @@ fun fallbackFavicon(pageUrl: String?): String? {
+ fun Favicon(iconUrl: String?, pageUrl: String?, size: Dp = 16.dp, live: ImageBitmap? = null, isPrivate: Boolean = false) {
+     val source = iconUrl ?: fallbackFavicon(pageUrl)
+     val longestSide = with(LocalDensity.current) { size.roundToPx() * 2 }
+-    var image by remember(source, longestSide) { mutableStateOf(source?.let { FaviconCache.cached(it, longestSide) }) }
++    var image by remember(source, longestSide, isPrivate) { mutableStateOf(source?.let { FaviconCache.cached(it, longestSide, isPrivate) }) }
+     LaunchedEffect(source, longestSide, isPrivate) {
+-        if (image == null && source != null) image = FaviconCache.load(source, longestSide, isPrivate = isPrivate)
++        if (image == null && source != null) image = FaviconCache.load(source, longestSide, isPrivate)
+     }
+     val shown = live ?: image
+     if (shown != null) {
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/ui/SearchSheet.kt b/apps/android/app/src/main/kotlin/com/ardia/android/ui/SearchSheet.kt
+index 0a6e1c40a9..78da6ed57d 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/ui/SearchSheet.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/ui/SearchSheet.kt
+@@ -81,6 +81,7 @@ import com.ardia.android.browse.Browser
+ import com.ardia.android.browse.SearchSession
+ import com.ardia.android.reading.BrowseForMeRow
+ import com.ardia.android.theme.MaterialType
++import com.ardia.browser.SystemTrust
+ import com.ardia.design.ArdiaIconButton
+ import com.ardia.design.ArdiaSymbols
+ import com.ardia.design.Corners
+@@ -102,7 +103,6 @@ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.withContext
+-import okhttp3.OkHttpClient
+ import okhttp3.Request
+ import java.util.concurrent.TimeUnit
+ 
+@@ -114,7 +114,7 @@ internal data class SearchRows<T>(val query: String, val local: List<T>, val mer
+     }
+ }
+ 
+-private val suggestClient by lazy { OkHttpClient.Builder().callTimeout(3, TimeUnit.SECONDS).build() }
++private val suggestClient by lazy { SystemTrust.client().callTimeout(3, TimeUnit.SECONDS).build() }
+ 
+ private suspend fun remoteSuggestions(browser: Browser, query: String): RemoteSuggestions {
+     val empty = RemoteSuggestions(queries = emptyList(), sites = emptyList())
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/update/ReleaseFetch.kt b/apps/android/app/src/main/kotlin/com/ardia/android/update/ReleaseFetch.kt
+index 548f74b26a..eea3a435c8 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/update/ReleaseFetch.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/update/ReleaseFetch.kt
+@@ -1,6 +1,7 @@
+ package com.ardia.android.update
+ 
+ import android.os.SystemClock
++import com.ardia.browser.SystemTrust
+ import java.io.IOException
+ import java.util.concurrent.TimeUnit
+ import kotlinx.coroutines.Dispatchers
+@@ -9,7 +10,9 @@ import okhttp3.OkHttpClient
+ import okhttp3.Request
+ import okhttp3.ResponseBody
+ 
+-internal class ReleaseFetch(private val client: OkHttpClient = OkHttpClient()) {
++internal class ReleaseFetch {
++    private val client: OkHttpClient by lazy { SystemTrust.client().build() }
++
+     private fun remaining(deadline: Long): Long = deadline - SystemClock.elapsedRealtime()
+ 
+     private fun limitedText(body: ResponseBody, maxBytes: Long): String? {
+diff --git a/apps/android/app/src/main/res/xml/network_security_config.xml b/apps/android/app/src/main/res/xml/network_security_config.xml
+new file mode 100644
+index 0000000000..e771d8e083
+--- /dev/null
++++ b/apps/android/app/src/main/res/xml/network_security_config.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="utf-8"?>
++<network-security-config>
++    <base-config cleartextTrafficPermitted="true">
++        <trust-anchors>
++            <certificates src="system" />
++            <certificates src="user" />
++        </trust-anchors>
++    </base-config>
++    <domain-config cleartextTrafficPermitted="false">
++        <domain includeSubdomains="true">ardia.dev</domain>
++        <domain includeSubdomains="true">chatgpt.com</domain>
++        <domain includeSubdomains="true">github.com</domain>
++        <domain includeSubdomains="true">googleapis.com</domain>
++        <domain includeSubdomains="true">openai.com</domain>
++        <domain includeSubdomains="true">release-assets.githubusercontent.com</domain>
++        <trust-anchors>
++            <certificates src="system" />
++        </trust-anchors>
++    </domain-config>
++</network-security-config>
+diff --git a/apps/android/app/src/test/kotlin/com/ardia/android/system/NetworkSecurityConfigTest.kt b/apps/android/app/src/test/kotlin/com/ardia/android/system/NetworkSecurityConfigTest.kt
+new file mode 100644
+index 0000000000..73331f412b
+--- /dev/null
++++ b/apps/android/app/src/test/kotlin/com/ardia/android/system/NetworkSecurityConfigTest.kt
+@@ -0,0 +1,72 @@
++package com.ardia.android.system
++
++import java.io.File
++import javax.xml.parsers.DocumentBuilderFactory
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.w3c.dom.Element
++
++class NetworkSecurityConfigTest {
++    private val android = "http://schemas.android.com/apk/res/android"
++
++    private fun xml(path: String): Element =
++        DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().parse(File(path)).documentElement
++
++    private fun Element.children(tag: String): List<Element> =
++        (0 until childNodes.length).map(childNodes::item).filterIsInstance<Element>().filter { it.tagName == tag }
++
++    private fun Element.trusted(): List<String> =
++        children("trust-anchors").single().children("certificates").map { it.getAttribute("src") }.sorted()
++
++    private val policy = xml("src/main/res/xml/network_security_config.xml")
++    private val pages = policy.children("base-config").single()
++    private val services = policy.children("domain-config").single()
++
++    @Test
++    fun everyBuildUsesThePolicy() {
++        val application = xml("src/main/AndroidManifest.xml").children("application").single()
++        assertEquals("@xml/network_security_config", application.getAttributeNS(android, "networkSecurityConfig"))
++        val others = File("src").walkTopDown().filter { it.name == "AndroidManifest.xml" && it.parentFile.name != "main" }.toList()
++        assertTrue(others.isNotEmpty())
++        for (manifest in others) assertFalse(manifest.path, "networkSecurityConfig" in manifest.readText())
++    }
++
++    @Test
++    fun pagesKeepHttpAndTrustCertificatesThePersonInstalled() {
++        assertEquals("true", pages.getAttribute("cleartextTrafficPermitted"))
++        assertEquals(listOf("system", "user"), pages.trusted())
++    }
++
++    @Test
++    fun ardiasOwnServicesNeedHttpsAndSystemCertificates() {
++        assertEquals("false", services.getAttribute("cleartextTrafficPermitted"))
++        assertEquals(listOf("system"), services.trusted())
++        val domains = services.children("domain")
++        for (domain in domains) assertEquals(domain.textContent, "true", domain.getAttribute("includeSubdomains"))
++        assertEquals(
++            listOf("ardia.dev", "chatgpt.com", "github.com", "googleapis.com", "openai.com", "release-assets.githubusercontent.com"),
++            domains.map { it.textContent.trim() }.sorted(),
++        )
++    }
++
++    @Test
++    fun everyServiceAddressInTheClientsIsCovered() {
++        val shared = "../../../packages/phone/android/src/main/java/com/ardia"
++        val clients = listOf(
++            "src/main/kotlin/com/ardia/android/telemetry/TelemetryFields.kt",
++            "src/main/kotlin/com/ardia/android/update/ReleaseCheck.kt",
++            "src/main/kotlin/com/ardia/android/chatgpt/ChatGPTAccount.kt",
++            "$shared/chatgpt/ChatGPTAuth.kt",
++            "$shared/sync/GoogleDriveClient.kt",
++            "$shared/talk/TalkVoicePack.kt",
++        )
++        val domains = services.children("domain").map { it.textContent.trim() }
++        for (path in clients) {
++            val hosts = Regex("""https://([a-z0-9-]+(?:\.[a-z0-9-]+)+)""").findAll(File(path).readText()).map { it.groupValues[1] }.toSet()
++            assertTrue(path, hosts.isNotEmpty())
++            for (host in hosts) assertTrue("$path calls $host", domains.any { host == it || host.endsWith(".$it") })
++        }
++    }
++}
+diff --git a/apps/android/app/src/test/kotlin/com/ardia/android/system/SystemTrustTest.kt b/apps/android/app/src/test/kotlin/com/ardia/android/system/SystemTrustTest.kt
+new file mode 100644
+index 0000000000..85c392c721
+--- /dev/null
++++ b/apps/android/app/src/test/kotlin/com/ardia/android/system/SystemTrustTest.kt
+@@ -0,0 +1,110 @@
++package com.ardia.android.system
++
++import com.ardia.browser.SystemTrust
++import java.io.File
++import java.net.InetAddress
++import java.net.URL
++import java.nio.file.Files
++import java.security.KeyStore
++import javax.net.ssl.KeyManagerFactory
++import javax.net.ssl.SSLContext
++import javax.net.ssl.SSLHandshakeException
++import javax.net.ssl.SSLServerSocket
++import kotlin.concurrent.thread
++import okhttp3.Request
++import org.junit.AfterClass
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertThrows
++import org.junit.Assert.assertTrue
++import org.junit.BeforeClass
++import org.junit.Test
++
++class SystemTrustTest {
++    @Test
++    fun aCertificateFromAPersonsAuthorityIsRefused() {
++        val store = authorities("system:0" to "other", "user:0" to "person")
++        assertEquals(listOf("system:0"), SystemTrust.systemOnly(store).aliases().toList())
++        for (fetch in fetches(SystemTrust { SystemTrust.systemOnly(store) })) assertThrows(SSLHandshakeException::class.java) { fetch() }
++    }
++
++    @Test
++    fun theSameCertificateLoadsWhenItsAuthorityIsTrusted() {
++        val pages = authorities("system:0" to "other", "user:0" to "person")
++        val system = SystemTrust.systemOnly(authorities("system:0" to "person", "user:0" to "other"))
++        for (trusted in listOf(pages, system)) for (fetch in fetches(SystemTrust { trusted })) assertEquals(200, fetch())
++    }
++
++    @Test
++    fun aStoreWithoutSystemAuthoritiesFailsInsteadOfTrustingTheRest() {
++        assertThrows(IllegalStateException::class.java) { SystemTrust.systemOnly(authorities("user:0" to "person")) }
++    }
++
++    @Test
++    fun everyNativeClientIsBuiltBySystemTrust() {
++        val builds = Regex("""\bOkHttpClient(?:\.Builder)?\(|\.openConnection\(|\.openStream\(|\bSSLContext\b|\bTrustManagerFactory\b|\bX509TrustManager\b|\bsslSocketFactory\b|\bSSLSocketFactory\b|\bHttpsURLConnection\b|\bSSLCertificateSocketFactory\b""")
++        val phone = File("../../../packages/phone/android/src/main/java")
++        val sources = listOf(File("src/main/kotlin"), phone).flatMap { root -> root.walkTopDown().filter { it.extension == "kt" || it.extension == "java" } }
++        assertTrue(sources.size > 200)
++        assertEquals(listOf(phone.resolve("com/ardia/browser/SystemTrust.kt")), sources.filter { builds.containsMatchIn(it.readText()) })
++    }
++
++    companion object {
++        private const val PASSWORD = "password"
++        private val folder = Files.createTempDirectory("trust").toFile()
++        private lateinit var server: SSLServerSocket
++
++        private fun keytool(vararg arguments: String) {
++            val ran = ProcessBuilder(listOf("${System.getProperty("java.home")}/bin/keytool") + arguments + listOf("-storepass", PASSWORD, "-storetype", "PKCS12")).directory(folder).redirectErrorStream(true).start()
++            val said = ran.inputStream.bufferedReader().readText()
++            check(ran.waitFor() == 0) { said }
++        }
++
++        private fun opened(file: String): KeyStore = KeyStore.getInstance("PKCS12").apply { folder.resolve(file).inputStream().use { load(it, PASSWORD.toCharArray()) } }
++
++        private fun authorities(vararg entries: Pair<String, String>): KeyStore = KeyStore.getInstance("PKCS12").apply {
++            load(null)
++            for ((alias, authority) in entries) setCertificateEntry(alias, opened(authority).getCertificate(authority))
++        }
++
++        private fun fetches(trust: SystemTrust): List<() -> Int> {
++            val address = URL("https://localhost:${server.localPort}/")
++            return listOf({ trust.client().build().newCall(Request.Builder().url(address).build()).execute().use { it.code } }, { trust.open(address).responseCode })
++        }
++
++        @JvmStatic
++        @BeforeClass
++        fun start() {
++            for (authority in listOf("person", "other")) keytool("-genkeypair", "-alias", authority, "-dname", "CN=$authority", "-ext", "bc:critical=ca:true", "-keyalg", "EC", "-keystore", authority)
++            keytool("-genkeypair", "-alias", "site", "-dname", "CN=localhost", "-keyalg", "EC", "-keystore", "site")
++            keytool("-certreq", "-alias", "site", "-keystore", "site", "-file", "request")
++            keytool("-gencert", "-alias", "person", "-keystore", "person", "-infile", "request", "-outfile", "signed", "-ext", "san=dns:localhost")
++            keytool("-exportcert", "-alias", "person", "-keystore", "person", "-file", "person.cer")
++            keytool("-importcert", "-noprompt", "-alias", "person", "-keystore", "site", "-file", "person.cer")
++            keytool("-importcert", "-noprompt", "-alias", "site", "-keystore", "site", "-file", "signed")
++            val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(opened("site"), PASSWORD.toCharArray()) }
++            val context = SSLContext.getInstance("TLS").apply { init(keys.keyManagers, null, null) }
++            server = context.serverSocketFactory.createServerSocket(0, 50, InetAddress.getByName("localhost")) as SSLServerSocket
++            thread(isDaemon = true) {
++                while (!server.isClosed) {
++                    val socket = runCatching { server.accept() }.getOrNull() ?: break
++                    thread(isDaemon = true) {
++                        runCatching {
++                            socket.use {
++                                val reader = it.getInputStream().bufferedReader()
++                                while (reader.readLine().orEmpty().isNotEmpty()) Unit
++                                it.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
++        @JvmStatic
++        @AfterClass
++        fun stop() {
++            server.close()
++            folder.deleteRecursively()
++        }
++    }
++}
+diff --git a/apps/android/app/src/test/kotlin/com/ardia/android/ui/PageImageFetchTest.kt b/apps/android/app/src/test/kotlin/com/ardia/android/ui/PageImageFetchTest.kt
+new file mode 100644
+index 0000000000..06ed098a69
+--- /dev/null
++++ b/apps/android/app/src/test/kotlin/com/ardia/android/ui/PageImageFetchTest.kt
+@@ -0,0 +1,381 @@
++package com.ardia.android.ui
++
++import androidx.compose.ui.graphics.ImageBitmap
++import com.ardia.design.FaviconAnswer
++import com.ardia.design.FaviconPixels
++import com.ardia.design.HttpFaviconFetcher
++import java.io.File
++import java.io.IOException
++import java.lang.reflect.Proxy
++import java.net.InetAddress
++import java.net.InetSocketAddress
++import java.net.ServerSocket
++import java.net.Socket
++import java.net.SocketAddress
++import java.net.UnknownHostException
++import java.nio.file.Files
++import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.CopyOnWriteArrayList
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.LinkedBlockingQueue
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicInteger
++import javax.net.SocketFactory
++import kotlin.concurrent.thread
++import kotlinx.coroutines.CoroutineStart
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.async
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withTimeout
++import okhttp3.Cache
++import okhttp3.Dns
++import org.junit.After
++import org.junit.Assert.assertArrayEquals
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertSame
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class PageImageFetchTest {
++    private val icon = "icon bytes".toByteArray()
++    private val web = LoopbackWeb()
++
++    @After
++    fun close() = web.close()
++
++    private fun answer(url: String, cache: Cache? = null): FaviconAnswer =
++        runBlocking { HttpFaviconFetcher(names = web.names, sockets = web.sockets, timeoutMillis = 3_000, cache = cache).answer(url) }
++
++    @Test
++    fun aPublicIconLoads() {
++        web.serve("icons.example/a.png", icon)
++        assertArrayEquals(icon, (answer("http://icons.example/a.png") as FaviconAnswer.Found).bytes)
++    }
++
++    @Test
++    fun aPublicRedirectBetweenPublicHostsLoads() {
++        web.redirect("icons.example/moved.png", "http://cdn.example/a.png")
++        web.serve("cdn.example/a.png", icon)
++        assertArrayEquals(icon, (answer("http://icons.example/moved.png") as FaviconAnswer.Found).bytes)
++    }
++
++    @Test
++    fun localAddressesAreNeverRequestedInAnySpelling() {
++        val hosts = listOf(
++            "127.0.0.1", "127.1", "2130706433", "0x7f000001", "0177.0.0.1", "010.0.0.1", "0.0.0.0",
++            "10.0.0.5", "172.16.0.1", "192.168.1.1", "100.64.0.1", "169.254.169.254",
++            "[::]", "[::1]", "[fe80::1]", "[fd00::1]", "[fd00:ec2::254]",
++            "[::ffff:127.0.0.1]", "[::ffff:192.168.1.1]", "[::ffff:a9fe:a9fe]", "[64:ff9b::a00:5]", "[2002:c0a8:101::]",
++            "localhost", "router", "printer.local", "nas.lan", "metadata.google.internal",
++        )
++        for (host in hosts) for (scheme in listOf("http", "https")) {
++            assertTrue("$scheme://$host", answer("$scheme://$host/favicon.ico") !is FaviconAnswer.Found)
++        }
++        assertEquals(emptyList<String>(), web.requested)
++        assertEquals(0, web.connections.get())
++    }
++
++    @Test
++    fun aRedirectToALocalAddressStopsBeforeTheSecondRequest() {
++        val targets = listOf("http://192.168.1.1/a", "http://169.254.169.254/a", "http://[::1]/a", "http://[::ffff:10.0.0.5]/a", "http://localhost/a", "http://private.example/a", "file:///etc/hosts")
++        for ((index, target) in targets.withIndex()) {
++            web.redirect("icons.example/$index", target)
++            assertTrue(target, answer("http://icons.example/$index") !is FaviconAnswer.Found)
++        }
++        assertEquals(targets.indices.map { "icons.example/$it" }, web.requested)
++    }
++
++    @Test
++    fun aNameWithAnyLocalAnswerIsRefused() {
++        for (host in listOf("private.example", "mixed.example", "mapped.example", "unique-local.example")) {
++            assertEquals(host, FaviconAnswer.Unreachable, answer("http://$host/a.png"))
++        }
++        assertEquals(0, web.connections.get())
++    }
++
++    @Test
++    fun aNameWhoseAnswerTurnsLocalIsCheckedOnEveryConnection() {
++        web.serve("turning.example/a.png", icon)
++        assertTrue(answer("http://turning.example/a.png") is FaviconAnswer.Found)
++        assertEquals(FaviconAnswer.Unreachable, answer("http://turning.example/a.png"))
++        assertEquals(1, web.connections.get())
++    }
++
++    @Test
++    fun anOversizedImageIsDroppedWithAndWithoutADeclaredLength() {
++        val limit = HttpFaviconFetcher.MAX_BYTES
++        web.serve("icons.example/most", ByteArray(limit))
++        web.serve("icons.example/declared", ByteArray(limit + 1))
++        web.serve("icons.example/streamed", ByteArray(limit + 1), declaresLength = false)
++        assertEquals(limit, (answer("http://icons.example/most") as FaviconAnswer.Found).bytes.size)
++        assertEquals(FaviconAnswer.Gone, answer("http://icons.example/declared"))
++        assertEquals(FaviconAnswer.Gone, answer("http://icons.example/streamed"))
++    }
++
++    @Test
++    fun anOversizedImageIsCutOffBeforeTheCacheCanStoreTheRest() {
++        val folder = Files.createTempDirectory("icons").toFile()
++        try {
++            Cache(folder, 64L shl 20).use { cache ->
++                for (declaresLength in listOf(true, false)) {
++                    web.serve("icons.example/huge", ByteArray(HUGE), declaresLength = declaresLength)
++                    assertEquals(FaviconAnswer.Gone, answer("http://icons.example/huge", cache))
++                    assertEquals("declared $declaresLength", 0, cache.writeSuccessCount())
++                    assertFalse(cache.urls().hasNext())
++                    assertTrue("declared $declaresLength", web.sent.poll(5, TimeUnit.SECONDS)!! < HUGE)
++                }
++            }
++        } finally {
++            folder.deleteRecursively()
++        }
++    }
++
++    @Test
++    fun hugeDimensionsAreRefusedBeforeDecoding() {
++        assertNotNull(FaviconPixels.sampleFor(FaviconPixels.MAXIMUM_SIDE, FaviconPixels.MAXIMUM_SIDE, 96))
++        for ((width, height) in listOf(FaviconPixels.MAXIMUM_SIDE + 1 to 16, 16 to FaviconPixels.MAXIMUM_SIDE + 1, Int.MAX_VALUE to Int.MAX_VALUE, -1 to -1, 0 to 0)) {
++            assertNull("$width x $height", FaviconPixels.sampleFor(width, height, 96))
++        }
++        for (side in listOf(8, 96, 97, 191, 192, 500, 4096)) {
++            val sample = FaviconPixels.sampleFor(side, side, 96)!!
++            assertTrue("$side", side / sample < 192)
++        }
++    }
++
++    @Test
++    fun aMissingIconIsToldApartFromAnUnreachableOne() {
++        web.serve("icons.example/broken", icon, status = "503 Unavailable")
++        assertEquals(FaviconAnswer.Gone, answer("http://icons.example/none"))
++        assertEquals(FaviconAnswer.Unreachable, answer("http://icons.example/broken"))
++        for (status in listOf(408, 425, 429, 500, 502, 503, 504)) {
++            web.serve("icons.example/$status", icon, status = "$status Later")
++            assertEquals("$status", FaviconAnswer.Unreachable, answer("http://icons.example/$status"))
++        }
++        assertEquals(FaviconAnswer.Unreachable, answer("http://unknown.example/a.png"))
++    }
++
++    @Test
++    fun onlyAFetcherGivenACacheKeepsAnything() {
++        val folder = Files.createTempDirectory("icons").toFile()
++        try {
++            Cache(folder, 1L shl 20).use { cache ->
++                web.serve("icons.example/a.png", icon)
++                answer("http://icons.example/a.png")
++                assertEquals(0, cache.writeSuccessCount())
++                repeat(2) { answer("http://icons.example/a.png", cache) }
++                assertEquals(1, cache.writeSuccessCount())
++                assertEquals(1, cache.hitCount())
++                answer("http://icons.example/a.png")
++                assertEquals(3, web.requested.size)
++            }
++        } finally {
++            folder.deleteRecursively()
++        }
++    }
++
++    @Test
++    fun privateAndRegularImagesNeverShareACache() {
++        val source = File("src/main/kotlin/com/ardia/android/ui/Pieces.kt").readText().substringAfter("object FaviconCache {").substringBefore("\n}\n")
++        assertTrue("private val privately = PageImageCache { HttpFaviconFetcher() }" in source)
++        assertTrue("if (isPrivate) privately else regular" in source)
++        val ends = File("src/main/kotlin/com/ardia/android/browse/Browser.kt").readText().substringAfter("private fun clearPrivateSession() {").substringBefore("\n    }")
++        assertTrue("FaviconCache.privateBrowsingEnded()" in ends)
++    }
++
++    @Test
++    fun onlyKnownServicesUseAnUncheckedHttpClient() {
++        val fixedServices = setOf("chatgpt/ChatGPTHttp.kt", "telemetry/NativeTelemetry.kt", "ui/SearchSheet.kt", "update/ReleaseFetch.kt")
++        val root = File("src/main/kotlin/com/ardia/android")
++        val clients = Regex("""\bSystemTrust\b|\bOkHttpClient\b|\bopenConnection\(|\bopenStream\(|\bHttpURLConnection\b""")
++        val users = root.walkTopDown().filter { it.extension == "kt" && clients.containsMatchIn(it.readText()) }.map { it.relativeTo(root).invariantSeparatorsPath }.toSet()
++        assertEquals("page-chosen addresses go through ResearchFetch or HttpFaviconFetcher", fixedServices, users)
++    }
++}
++
++class PageImageCacheTest {
++    private val url = "http://icons.example/a.png"
++    private val icon = "icon bytes".toByteArray()
++    private val image = Proxy.newProxyInstance(ImageBitmap::class.java.classLoader, arrayOf(ImageBitmap::class.java)) { _, _, _ -> null } as ImageBitmap
++    private val web = LoopbackWeb()
++    private val decoded = AtomicInteger()
++    private var whileDecoding = {}
++    private val cache = PageImageCache({ _, _ -> image.also { decoded.incrementAndGet(); whileDecoding() } }) {
++        HttpFaviconFetcher(names = web.names, sockets = web.sockets, timeoutMillis = 30_000)
++    }
++
++    @After
++    fun close() = web.close()
++
++    @Test
++    fun aLoadDeliversItsImage() = runBlocking {
++        web.serve("icons.example/a.png", icon)
++        assertSame(image, cache.load(url, 96))
++    }
++
++    @Test
++    fun endingIncognitoDuringARequestStopsIt() = runBlocking {
++        web.serve("icons.example/a.png", icon)
++        val answers = web.hold("icons.example/a.png")
++        val loads = List(3) { async(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { cache.load(url, 96) } }
++        assertTrue(answers.arrived.await(5, TimeUnit.SECONDS))
++        cache.forget()
++        withTimeout(5_000) { for (load in loads) assertNull(load.await()) }
++        answers.release.countDown()
++        assertEquals(listOf("icons.example/a.png"), web.requested)
++        assertEquals(0, decoded.get())
++    }
++
++    @Test
++    fun endingIncognitoBeforeARedirectArrivesNeverFollowsIt() = runBlocking {
++        web.redirect("icons.example/a.png", "http://cdn.example/a.png")
++        web.serve("cdn.example/a.png", icon)
++        val answers = web.hold("icons.example/a.png")
++        val load = async(Dispatchers.IO) { cache.load(url, 96) }
++        assertTrue(answers.arrived.await(5, TimeUnit.SECONDS))
++        cache.forget()
++        answers.release.countDown()
++        withTimeout(5_000) { assertNull(load.await()) }
++        assertEquals(listOf("icons.example/a.png"), web.requested)
++        assertEquals(0, decoded.get())
++    }
++
++    @Test
++    fun endingIncognitoWhileARedirectIsResolvedNeverConnects() = runBlocking {
++        web.redirect("icons.example/a.png", "http://cdn.example/a.png")
++        web.serve("cdn.example/a.png", icon)
++        web.beforeLookup = { host -> if (host == "cdn.example") cache.forget() }
++        withTimeout(5_000) { assertNull(cache.load(url, 96)) }
++        assertEquals(listOf("icons.example/a.png"), web.requested)
++        assertEquals(1, web.connections.get())
++        assertEquals(0, decoded.get())
++    }
++
++    @Test
++    fun anImageDecodedAsIncognitoEndsIsNotDelivered() = runBlocking {
++        web.serve("icons.example/a.png", icon)
++        whileDecoding = cache::forget
++        assertNull(withTimeout(5_000) { cache.load(url, 96) })
++        whileDecoding = {}
++        assertSame(image, cache.load(url, 96))
++    }
++
++    @Test
++    fun aTemporaryRefusalIsAskedAgainAndAMissingIconIsNot() = runBlocking {
++        for (status in listOf("408 Request Timeout", "429 Too Many Requests", "503 Service Unavailable")) {
++            web.serve("icons.example/a.png", icon, status = status)
++            assertNull(status, cache.load(url, 96))
++            web.serve("icons.example/a.png", icon)
++            assertSame(status, image, cache.load(url, 96))
++        }
++        assertNull(cache.load("http://icons.example/none", 96))
++        web.serve("icons.example/none", icon)
++        assertNull(cache.load("http://icons.example/none", 48))
++        assertEquals(1, web.requested.count { it == "icons.example/none" })
++        cache.forget()
++        assertSame(image, cache.load("http://icons.example/none", 96))
++    }
++}
++
++private const val HUGE = 32 shl 20
++
++private class LoopbackWeb : AutoCloseable {
++    class Held {
++        val arrived = CountDownLatch(1)
++        val release = CountDownLatch(1)
++    }
++
++    private val held = ConcurrentHashMap<String, Held>()
++    val sent = LinkedBlockingQueue<Int>()
++
++    @Volatile
++    var beforeLookup: (String) -> Unit = {}
++
++    fun hold(address: String): Held = Held().also { held[address] = it }
++
++    private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
++    private val replies = ConcurrentHashMap<String, ByteArray>()
++    private val turns = AtomicInteger()
++    val requested = CopyOnWriteArrayList<String>()
++    val connections = AtomicInteger()
++
++    val names = object : Dns {
++        override fun lookup(hostname: String): List<InetAddress> = when (hostname.also(beforeLookup)) {
++            "icons.example", "cdn.example" -> listOf(public)
++            "private.example" -> listOf(InetAddress.getByName("10.0.0.5"))
++            "mixed.example" -> listOf(public, InetAddress.getByName("127.0.0.1"))
++            "mapped.example" -> listOf(InetAddress.getByName("::ffff:192.168.1.1"))
++            "unique-local.example" -> listOf(InetAddress.getByName("fd00::1"))
++            "turning.example" -> listOf(if (turns.getAndIncrement() == 0) public else InetAddress.getByName("192.168.1.1"))
++            else -> throw UnknownHostException(hostname)
++        }
++    }
++
++    val sockets = object : SocketFactory() {
++        override fun createSocket(): Socket = object : Socket() {
++            override fun connect(endpoint: SocketAddress, timeout: Int) {
++                connections.incrementAndGet()
++                super.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), server.localPort), timeout)
++            }
++        }
++
++        override fun createSocket(host: String, port: Int): Socket = throw UnsupportedOperationException()
++        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket = throw UnsupportedOperationException()
++        override fun createSocket(host: InetAddress, port: Int): Socket = throw UnsupportedOperationException()
++        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket = throw UnsupportedOperationException()
++    }
++
++    init {
++        thread(isDaemon = true) {
++            while (!server.isClosed) {
++                val socket = runCatching { server.accept() }.getOrNull() ?: break
++                thread(isDaemon = true) { runCatching { answer(socket) } }
++            }
++        }
++    }
++
++    fun serve(address: String, body: ByteArray, status: String = "200 OK", declaresLength: Boolean = true) {
++        val length = if (declaresLength) "Content-Length: ${body.size}\r\n" else ""
++        replies[address] = "HTTP/1.1 $status\r\nCache-Control: max-age=600\r\n${length}Connection: close\r\n\r\n".toByteArray() + body
++    }
++
++    fun redirect(address: String, location: String) {
++        replies[address] = "HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()
++    }
++
++    private fun answer(socket: Socket) = socket.use {
++        val reader = it.getInputStream().bufferedReader()
++        val path = reader.readLine().split(' ')[1]
++        val headers = generateSequence { reader.readLine()?.takeIf(String::isNotEmpty) }.toList()
++        val address = headers.first { line -> line.startsWith("Host:", ignoreCase = true) }.substringAfter(':').trim() + path
++        requested += address
++        held[address]?.run {
++            arrived.countDown()
++            release.await(20, TimeUnit.SECONDS)
++        }
++        val reply = replies[address] ?: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()
++        var written = 0
++        try {
++            while (written < reply.size) {
++                val part = minOf(16_384, reply.size - written)
++                it.getOutputStream().write(reply, written, part)
++                written += part
++            }
++        } finally {
++            sent += written
++        }
++    }
++
++    override fun close() {
++        try {
++            server.close()
++        } catch (_: IOException) {
++        }
++    }
++
++    private companion object {
++        val public: InetAddress = InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))
++    }
++}
+diff --git a/apps/browser/src/boundaries.json b/apps/browser/src/boundaries.json
+index 940acd195b..2ce2dae1f9 100644
+--- a/apps/browser/src/boundaries.json
++++ b/apps/browser/src/boundaries.json
+@@ -1584,9 +1584,12 @@
+     {
+       "id": "phone-favicons:iconAddresses",
+       "source": "page",
+-      "guard": "Android fetches site icons for the tab favicons, the Space tiles and the Mac tabs widget only through HttpFaviconFetcher, which runs every hop through ResearchFetch with manual redirects (max 10), no cookies, no proxy and a 1 MiB cap, and only on the public web: each hop's host must pass ResearchAddressPolicy.allowsHost, which on Android takes an IPv4 literal only in canonical dotted decimal with no trailing dot (OkHttp connects to a numeric host without asking ResearchDns, and Android reads 010.0.0.1 as 10.0.0.1 where the policy would read octal), and ResearchDns refuses a name that resolves to any non-public address, so no icon address, redirect or DNS answer reaches a private, loopback, link-local, CGNAT, ULA or metadata address. The tab favicon shows the PNG made from those checked bytes (FaviconModule returns it as a data address), so React Native's image loader never fetches the icon address itself, and a look without that image shows no icon. iPhone's loaders are not covered yet (#6321)",
++      "guard": "Android loads every image address a page or a synced tab chooses for the tab, bar, library, search and Space icons, the mini player's artwork and the Mac tabs widget only through HttpFaviconFetcher (FaviconCache in Pieces.kt, FaviconFetcher in SystemExport.kt), which runs every hop through ResearchFetch with manual redirects (max 10), no cookies, no proxy and a 1 MiB cap counted as the body streams, and only on the public web: each hop's host must pass ResearchAddressPolicy.allowsHost, which on Android takes an IPv4 literal only in canonical dotted decimal with no trailing dot (OkHttp connects to a numeric host without asking ResearchDns, and Android reads 010.0.0.1 as 10.0.0.1 where the policy would read octal), and ResearchDns refuses a name that resolves to any non-public address on each connection, so no icon address, redirect or DNS answer reaches a private, loopback, link-local, CGNAT, ULA or metadata address. A page on the local network shows its letter tile (#6367). FaviconPixels.sampleFor refuses an image over 4096 px on a side before decoding. Private tabs load through their own PageImageCache, with no disk cache, forgotten when Incognito ends. PageImageFetchTest fails when any other file in the app opens its own HTTP client. iPhone's loaders are not covered yet (#6321)",
+       "checks": [
+-        "packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt#suspend fun fetch",
++        "packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt#suspend fun answer",
++        "packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt#fun sampleFor",
++        "apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt#private val privately = PageImageCache",
++        "apps/android/app/src/test/kotlin/com/ardia/android/ui/PageImageFetchTest.kt#fun aRedirectToALocalAddressStopsBeforeTheSecondRequest",
+         "packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt#class ResearchDns",
+         "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#faviconsAreFetchedOnlyFromThePublicWeb"
+       ],
+@@ -1634,8 +1637,15 @@
+     {
+       "id": "phone-page:androidCertificateTrust",
+       "source": "page",
+-      "guard": "Android's base-config permits HTTP and trusts system and user-installed CAs for normal and Incognito WebViews and native clients using platform trust. The domain-config requires HTTPS and system CAs only for Ardia telemetry, OpenAI and ChatGPT accounts, Google Drive sync and GitHub releases, including subdomains, in both WebViews and native clients. Android verifies chains, hostnames and validity. WebViewPageClient cancels reported SSL errors unless the error URL's normalized host and port and the leaf certificate's SHA-256 fingerprint match an in-memory session exception for that tab's normal or Incognito side (approved only after Show Details and a refusal-token-bound Visit Website confirmation); when letting a match through it clears WebView's host-wide SSL preferences so other ports and certificates still hit onReceivedSslError and get default cancellation, marks the host as insecure for the session, and drops Incognito exceptions when private browsing ends.",
+-      "checks": [
++      "guard": "Android's network security config permits HTTP and trusts system and user-installed CAs for the whole app, because it can't tell a WebView from the app's own requests. Only WebView pages use that: every native client (filter lists, search suggestions, icons and artwork, Reader and Browse for Me, page downloads, update checks, voice downloads, ChatGPT accounts, Drive sync and telemetry) is built by SystemTrust, whose trust manager holds only the system entries of Android's certificate store, and SystemTrustTest fails when any other file builds a client. The config's domain-config also requires HTTPS and system CAs for Ardia telemetry, OpenAI and ChatGPT accounts, Google Drive sync and GitHub releases, including subdomains, which covers WebView and the update APK that DownloadManager fetches. Android verifies chains, hostnames and validity. WebViewPageClient cancels reported SSL errors unless the error URL's normalized host and port and the leaf certificate's SHA-256 fingerprint match an in-memory session exception for that tab's normal or Incognito side (approved only after Show Details and a refusal-token-bound Visit Website confirmation); when letting a match through it clears WebView's host-wide SSL preferences so other ports and certificates still hit onReceivedSslError and get default cancellation, marks the host as insecure for the session, and drops Incognito exceptions when private browsing ends.",
++      "checks": [
++        "packages/phone/android/src/main/java/com/ardia/browser/SystemTrust.kt#fun systemOnly",
++        "apps/android/app/src/test/kotlin/com/ardia/android/system/SystemTrustTest.kt#fun everyNativeClientIsBuiltBySystemTrust",
++        "apps/android/app/src/test/kotlin/com/ardia/android/system/SystemTrustTest.kt#fun aCertificateFromAPersonsAuthorityIsRefused",
++        "apps/android/app/src/main/AndroidManifest.xml#android:networkSecurityConfig",
++        "apps/android/app/src/main/res/xml/network_security_config.xml#trust-anchors",
++        "apps/android/app/src/main/res/xml/network_security_config.xml#domain-config",
++        "apps/android/app/src/test/kotlin/com/ardia/android/system/NetworkSecurityConfigTest.kt#fun ardiasOwnServicesNeedHttpsAndSystemCertificates",
+         "packages/phone/android/src/main/java/com/ardia/browser/WebViewPageClients.kt#override fun onReceivedSslError",
+         "packages/phone/android/src/main/java/com/ardia/browser/CertificateExceptions.kt#fun letsThrough",
+         "packages/phone/android/src/main/java/com/ardia/browser/CertificateExceptions.kt#fun forgetPrivate",
+diff --git a/packages/phone/android/src/main/java/com/ardia/blocking/FilterListDownloader.kt b/packages/phone/android/src/main/java/com/ardia/blocking/FilterListDownloader.kt
+index 869e199a4c..dd4920287c 100644
+--- a/packages/phone/android/src/main/java/com/ardia/blocking/FilterListDownloader.kt
++++ b/packages/phone/android/src/main/java/com/ardia/blocking/FilterListDownloader.kt
+@@ -1,8 +1,8 @@
+ package com.ardia.blocking
+ 
++import com.ardia.browser.SystemTrust
+ import java.io.ByteArrayOutputStream
+ import java.io.IOException
+-import java.net.HttpURLConnection
+ import java.net.SocketTimeoutException
+ import java.net.URL
+ import java.net.UnknownHostException
+@@ -43,7 +43,7 @@ class HttpFilterListDownloader(
+     override suspend fun fetch(url: String, etag: String?, lastModified: String?, allowExpensive: Boolean): FetchResponse =
+         withContext(Dispatchers.IO) {
+             if (!network.isOnline || (!allowExpensive && network.isExpensive)) throw NetworkUnavailableException()
+-            val connection = URL(url).openConnection() as HttpURLConnection
++            val connection = SystemTrust.open(URL(url))
+             try {
+                 connection.connectTimeout = timeoutMillis
+                 connection.readTimeout = timeoutMillis
+diff --git a/packages/phone/android/src/main/java/com/ardia/browser/HttpDownloadTransport.kt b/packages/phone/android/src/main/java/com/ardia/browser/HttpDownloadTransport.kt
+index fcae0a134f..6db2c7541c 100644
+--- a/packages/phone/android/src/main/java/com/ardia/browser/HttpDownloadTransport.kt
++++ b/packages/phone/android/src/main/java/com/ardia/browser/HttpDownloadTransport.kt
+@@ -4,13 +4,9 @@ import java.io.ByteArrayInputStream
+ import java.io.IOException
+ import java.net.InetSocketAddress
+ import java.net.Proxy
+-import java.security.KeyStore
+ import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.TimeUnit
+ import java.util.concurrent.atomic.AtomicInteger
+-import javax.net.ssl.SSLContext
+-import javax.net.ssl.TrustManagerFactory
+-import javax.net.ssl.X509TrustManager
+ import okhttp3.Authenticator
+ import okhttp3.Call
+ import okhttp3.ConnectionPool
+@@ -94,7 +90,7 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000) : Download
+     }
+ 
+     private inner class ConnectionScope {
+-        private val client = newClient()
++        private val client by lazy(::newClient)
+         private val calls = HashSet<Call>()
+         private var ended = false
+ 
+@@ -120,12 +116,9 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000) : Download
+     }
+ 
+     private fun newClient(): OkHttpClient {
+-        val trust = platformTrustManager()
+-        val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+-        return OkHttpClient.Builder()
++        return SystemTrust.client()
+             .protocols(listOf(Protocol.HTTP_1_1))
+             .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
+-            .sslSocketFactory(tls.socketFactory, trust)
+             .followRedirects(false)
+             .followSslRedirects(false)
+             .retryOnConnectionFailure(false)
+@@ -158,12 +151,4 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000) : Download
+             return response.newBuilder().removeHeader("Retry-After").build()
+         }
+     }
+-
+-    private companion object {
+-        fun platformTrustManager(): X509TrustManager {
+-            val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+-            factory.init(null as KeyStore?)
+-            return factory.trustManagers.filterIsInstance<X509TrustManager>().first()
+-        }
+-    }
+ }
+diff --git a/packages/phone/android/src/main/java/com/ardia/browser/SystemTrust.kt b/packages/phone/android/src/main/java/com/ardia/browser/SystemTrust.kt
+new file mode 100644
+index 0000000000..99a58a06cc
+--- /dev/null
++++ b/packages/phone/android/src/main/java/com/ardia/browser/SystemTrust.kt
+@@ -0,0 +1,53 @@
++package com.ardia.browser
++
++import java.net.HttpURLConnection
++import java.net.URL
++import java.security.KeyStore
++import javax.net.ssl.HttpsURLConnection
++import javax.net.ssl.SSLContext
++import javax.net.ssl.SSLSocketFactory
++import javax.net.ssl.TrustManagerFactory
++import javax.net.ssl.X509TrustManager
++import okhttp3.OkHttpClient
++
++class SystemTrust(private val authorities: () -> KeyStore?) {
++    private val manager: X509TrustManager by lazy {
++        val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
++        factory.init(authorities())
++        factory.trustManagers.filterIsInstance<X509TrustManager>().single()
++    }
++
++    private val connections: SSLSocketFactory by lazy(::sockets)
++
++    private fun sockets(): SSLSocketFactory = SSLContext.getInstance("TLS").apply { init(null, arrayOf(manager), null) }.socketFactory
++
++    fun client(): OkHttpClient.Builder = OkHttpClient.Builder().sslSocketFactory(sockets(), manager)
++
++    fun open(url: URL): HttpURLConnection {
++        val connection = url.openConnection() as? HttpURLConnection ?: throw IllegalArgumentException("only http and https addresses are allowed")
++        if (connection is HttpsURLConnection) connection.sslSocketFactory = connections
++        return connection
++    }
++
++    companion object {
++        private const val ANDROID_AUTHORITIES = "AndroidCAStore"
++        private const val SYSTEM_ALIAS = "system:"
++        private val system = SystemTrust(::androidAuthorities)
++
++        fun client(): OkHttpClient.Builder = system.client()
++
++        fun open(url: URL): HttpURLConnection = system.open(url)
++
++        private fun androidAuthorities(): KeyStore? {
++            if (System.getProperty("java.vm.name") != "Dalvik") return null
++            return systemOnly(KeyStore.getInstance(ANDROID_AUTHORITIES).apply { load(null) })
++        }
++
++        fun systemOnly(all: KeyStore): KeyStore {
++            val kept = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
++            for (alias in all.aliases()) if (alias.startsWith(SYSTEM_ALIAS)) kept.setCertificateEntry(alias, all.getCertificate(alias) ?: continue)
++            check(kept.size() > 0) { "Android listed no system certificate authorities" }
++            return kept
++        }
++    }
++}
+diff --git a/packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt b/packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt
+index d08fedc0a6..40b806d91f 100644
+--- a/packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt
++++ b/packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt
+@@ -5,9 +5,11 @@ import android.graphics.BitmapFactory
+ import com.ardia.research.ResearchAddressPolicy
+ import com.ardia.research.ResearchDns
+ import com.ardia.research.ResearchFetch
++import com.ardia.research.ResponseTooLarge
+ import java.io.ByteArrayOutputStream
+ import javax.net.SocketFactory
+ import kotlinx.coroutines.CancellationException
++import okhttp3.Cache
+ import okhttp3.Dns
+ import okhttp3.HttpUrl
+ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+@@ -57,33 +59,47 @@ enum class FaviconTone {
+     }
+ }
+ 
++sealed interface FaviconAnswer {
++    class Found(val bytes: ByteArray) : FaviconAnswer
++
++    data object Gone : FaviconAnswer
++
++    data object Unreachable : FaviconAnswer
++}
++
+ class HttpFaviconFetcher(
+     private val userAgent: String = DEFAULT_USER_AGENT,
+     names: Dns = Dns.SYSTEM,
+     sockets: SocketFactory? = null,
+     private val timeoutMillis: Long = TIMEOUT_MILLIS,
++    cache: Cache? = null,
+ ) {
+-    private val publicWeb = ResearchFetch(ResearchDns(names), sockets)
++    private val publicWeb = ResearchFetch(ResearchDns(names), sockets, cache, MAX_BYTES.toLong())
++
++    suspend fun fetch(url: String): ByteArray? = (answer(url) as? FaviconAnswer.Found)?.bytes
+ 
+-    suspend fun fetch(url: String): ByteArray? {
+-        val icon = runCatching { url.toHttpUrlOrNull() }.getOrNull() ?: return null
+-        val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").build() }.getOrNull() ?: return null
++    suspend fun answer(url: String): FaviconAnswer {
++        val icon = runCatching { url.toHttpUrlOrNull() }.getOrNull() ?: return FaviconAnswer.Gone
++        val request = runCatching { Request.Builder().url(icon).header("User-Agent", userAgent).header("Accept", "image/*").header("Accept-Encoding", "identity").build() }.getOrNull() ?: return FaviconAnswer.Gone
+         return try {
+-            publicWeb.exchange(request, timeoutMillis, ::isPublicWeb, ::bytes)
++            publicWeb.exchange(request, timeoutMillis, ::isPublicWeb, ::read)
+         } catch (cancelled: CancellationException) {
+             throw cancelled
++        } catch (_: ResponseTooLarge) {
++            FaviconAnswer.Gone
+         } catch (_: Exception) {
+-            null
++            FaviconAnswer.Unreachable
+         }
+     }
+ 
+     private fun isPublicWeb(url: HttpUrl): Boolean =
+         (url.scheme == "http" || url.scheme == "https") && url.username.isEmpty() && url.password.isEmpty() && ResearchAddressPolicy.allowsHost(url.host)
+ 
+-    private fun bytes(response: Response): ByteArray? {
+-        if (!response.isSuccessful) return null
+-        val body = response.body ?: return null
+-        if (body.contentLength() > MAX_BYTES) return null
++    private fun read(response: Response): FaviconAnswer {
++        if (response.code in 400..499 && response.code !in RETRYABLE) return FaviconAnswer.Gone
++        if (!response.isSuccessful) return FaviconAnswer.Unreachable
++        val body = response.body ?: return FaviconAnswer.Unreachable
++        if (body.contentLength() > MAX_BYTES) return FaviconAnswer.Gone
+         return body.byteStream().use { input ->
+             val output = ByteArrayOutputStream()
+             val buffer = ByteArray(8192)
+@@ -91,15 +107,16 @@ class HttpFaviconFetcher(
+                 val read = input.read(buffer)
+                 if (read < 0) break
+                 output.write(buffer, 0, read)
+-                if (output.size() > MAX_BYTES) return null
++                if (output.size() > MAX_BYTES) return FaviconAnswer.Gone
+             }
+-            output.toByteArray()
++            FaviconAnswer.Found(output.toByteArray())
+         }
+     }
+ 
+     companion object {
+         const val TIMEOUT_MILLIS = 8_000L
+         const val MAX_BYTES = 1_048_576
++        private val RETRYABLE = setOf(408, 425, 429)
+         const val DEFAULT_USER_AGENT =
+             "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Mobile Safari/537.36"
+     }
+@@ -107,13 +124,21 @@ class HttpFaviconFetcher(
+ 
+ object FaviconPixels {
+     private const val MINIMUM_SIDE = 8
++    const val MAXIMUM_SIDE = 4096
++
++    fun sampleFor(width: Int, height: Int, preparedSide: Int): Int? {
++        if (width < MINIMUM_SIDE || height <= 0 || preparedSide <= 0) return null
++        val longest = maxOf(width, height)
++        if (longest > MAXIMUM_SIDE) return null
++        var sample = 1
++        while (longest / (sample * 2) >= preparedSide) sample *= 2
++        return sample
++    }
+ 
+     fun decode(bytes: ByteArray, preparedSide: Int): Bitmap? {
+         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+-        if (bounds.outWidth < MINIMUM_SIDE || bounds.outHeight <= 0) return null
+-        var sample = 1
+-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= preparedSide) sample *= 2
++        val sample = sampleFor(bounds.outWidth, bounds.outHeight, preparedSide) ?: return null
+         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+         val longest = maxOf(decoded.width, decoded.height)
+         if (longest <= preparedSide) return decoded
+diff --git a/packages/phone/android/src/main/java/com/ardia/phone/ChatGPTAccount.kt b/packages/phone/android/src/main/java/com/ardia/phone/ChatGPTAccount.kt
+index ddce37893f..a09bf85685 100644
+--- a/packages/phone/android/src/main/java/com/ardia/phone/ChatGPTAccount.kt
++++ b/packages/phone/android/src/main/java/com/ardia/phone/ChatGPTAccount.kt
+@@ -8,6 +8,7 @@ import android.net.Uri
+ import android.os.Bundle
+ import androidx.browser.customtabs.CustomTabsClient
+ import androidx.browser.customtabs.CustomTabsIntent
++import com.ardia.browser.SystemTrust
+ import com.ardia.chatgpt.ChatGPTAuth
+ import com.ardia.chatgpt.ChatGPTAuthorization
+ import com.ardia.chatgpt.ChatGPTConnection
+@@ -464,7 +465,7 @@ internal object ChatGPTHttp {
+     private const val MAXIMUM_BODY_BYTES = 1024L * 1024
+ 
+     private val base: OkHttpClient by lazy {
+-        OkHttpClient.Builder()
++        SystemTrust.client()
+             .followRedirects(false)
+             .followSslRedirects(false)
+             .cookieJar(CookieJar.NO_COOKIES)
+diff --git a/packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt b/packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt
+index 56725d0cc5..c4687807c5 100644
+--- a/packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt
++++ b/packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt
+@@ -1,5 +1,7 @@
+ package com.ardia.research
+ 
++import com.ardia.browser.SystemTrust
++import java.io.IOException
+ import java.io.InterruptedIOException
+ import java.net.InetAddress
+ import java.net.ProtocolException
+@@ -13,16 +15,46 @@ import kotlinx.coroutines.awaitCancellation
+ import kotlinx.coroutines.coroutineScope
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
++import okhttp3.Cache
+ import okhttp3.Call
+ import okhttp3.CookieJar
+ import okhttp3.Dns
+ import okhttp3.HttpUrl
++import okhttp3.Interceptor
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+ import okhttp3.Response
++import okhttp3.ResponseBody.Companion.asResponseBody
++import okio.Buffer
++import okio.ForwardingSource
++import okio.buffer
+ 
+ class ResearchAddressRefused : UnknownHostException("refused: not a public address")
+ 
++class ResponseTooLarge : IOException("refused: the response is too large")
++
++private class BodyLimit(private val mostBytes: Long) : Interceptor {
++    override fun intercept(chain: Interceptor.Chain): Response {
++        val response = chain.proceed(chain.request())
++        val body = response.body ?: return response
++        val limited = object : ForwardingSource(body.source()) {
++            private var left = if (body.contentLength() > mostBytes) -1 else mostBytes
++
++            override fun read(sink: Buffer, byteCount: Long): Long {
++                val read = if (left < 0) 0 else super.read(sink, minOf(byteCount, left + 1))
++                if (read > left) {
++                    left = -1
++                    chain.call().cancel()
++                    throw ResponseTooLarge()
++                }
++                if (read > 0) left -= read
++                return read
++            }
++        }
++        return response.newBuilder().body(limited.buffer().asResponseBody(body.contentType(), body.contentLength())).build()
++    }
++}
++
+ class ResearchDns(private val resolver: Dns = Dns.SYSTEM) : Dns {
+     override fun lookup(hostname: String): List<InetAddress> {
+         if (!ResearchAddressPolicy.allowsHost(hostname)) throw ResearchAddressRefused()
+@@ -32,16 +64,19 @@ class ResearchDns(private val resolver: Dns = Dns.SYSTEM) : Dns {
+     }
+ }
+ 
+-class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketFactory? = null) {
+-    private val client: OkHttpClient = OkHttpClient.Builder()
+-        .cookieJar(CookieJar.NO_COOKIES)
+-        .cache(null)
+-        .proxy(Proxy.NO_PROXY)
+-        .followRedirects(false)
+-        .followSslRedirects(false)
+-        .dns(dns)
+-        .apply { if (socketFactory != null) socketFactory(socketFactory) }
+-        .build()
++class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketFactory? = null, cache: Cache? = null, mostBytes: Long? = null) {
++    private val client: OkHttpClient by lazy {
++        SystemTrust.client()
++            .cookieJar(CookieJar.NO_COOKIES)
++            .cache(cache)
++            .proxy(Proxy.NO_PROXY)
++            .followRedirects(false)
++            .followSslRedirects(false)
++            .dns(dns)
++            .apply { if (socketFactory != null) socketFactory(socketFactory) }
++            .apply { if (mostBytes != null) addNetworkInterceptor(BodyLimit(mostBytes)) }
++            .build()
++    }
+ 
+     suspend fun <T> exchange(request: Request, timeoutMillis: Long, allowsHop: (HttpUrl) -> Boolean = ResearchAddressPolicy::allowsUrl, read: (Response) -> T): T = coroutineScope {
+         val calls = Calls()
+diff --git a/packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt b/packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt
+index 58de11968e..425d886fd3 100644
+--- a/packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt
++++ b/packages/phone/android/src/main/java/com/ardia/sync/GoogleDriveClient.kt
+@@ -1,5 +1,6 @@
+ package com.ardia.sync
+ 
++import com.ardia.browser.SystemTrust
+ import com.ardia.sync.core.Base32
+ import com.ardia.sync.core.SyncReadTimedOut
+ import com.ardia.sync.core.SyncStorageUnavailable
+@@ -300,13 +301,15 @@ internal class GoogleDriveClient(
+         private const val MAX_ERROR_BYTES = 32 * 1024
+         private const val MEDIA_TYPE = "application/octet-stream"
+ 
+-        private val HTTP = OkHttpClient.Builder()
+-            .connectTimeout(5, TimeUnit.SECONDS)
+-            .callTimeout(12, TimeUnit.SECONDS)
+-            .followRedirects(false)
+-            .followSslRedirects(false)
+-            .retryOnConnectionFailure(false)
+-            .build()
++        private val HTTP: OkHttpClient by lazy {
++            SystemTrust.client()
++                .connectTimeout(5, TimeUnit.SECONDS)
++                .callTimeout(12, TimeUnit.SECONDS)
++                .followRedirects(false)
++                .followSslRedirects(false)
++                .retryOnConnectionFailure(false)
++                .build()
++        }
+ 
+         fun validId(id: String): Boolean =
+             id.length in 1..256 && id.all { it in '0'..'9' || it in 'a'..'z' || it in 'A'..'Z' || it == '_' || it == '-' }
+diff --git a/packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceHttp.kt b/packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceHttp.kt
+index a24bcb63eb..4a8467555e 100644
+--- a/packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceHttp.kt
++++ b/packages/phone/android/src/main/java/com/ardia/talk/TalkVoiceHttp.kt
+@@ -1,9 +1,9 @@
+ package com.ardia.talk
+ 
++import com.ardia.browser.SystemTrust
+ import java.io.ByteArrayInputStream
+ import java.io.FilterInputStream
+ import java.io.IOException
+-import java.net.HttpURLConnection
+ import java.net.URI
+ import java.net.URL
+ 
+@@ -13,8 +13,7 @@ object TalkVoiceHttp : TalkVoiceDownload.Transport {
+ 
+     override fun get(url: String): TalkVoiceDownload.Response {
+         val checked = validatedUrl(url)
+-        val connection = (checked.openConnection() as? HttpURLConnection)
+-            ?: throw IllegalArgumentException("only http and https addresses are allowed")
++        val connection = SystemTrust.open(checked)
+         try {
+             connection.instanceFollowRedirects = false
+             connection.allowUserInteraction = false

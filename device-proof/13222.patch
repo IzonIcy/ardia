@@ -1,0 +1,89 @@
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt b/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt
+index eac8f0cbac..c9b8b0a828 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt
+@@ -20,6 +20,7 @@ import androidx.lifecycle.Lifecycle
+ import androidx.lifecycle.lifecycleScope
+ import androidx.lifecycle.repeatOnLifecycle
+ import com.ardia.android.browse.Browser
++import com.ardia.android.browse.PrivateScreen
+ import com.ardia.android.browse.SearchOrigin
+ import com.ardia.android.share.PhoneSpaces
+ import com.ardia.android.system.IncomingLinks
+@@ -92,6 +93,7 @@ class MainActivity : ComponentActivity() {
+         ready.attachActivity(this)
+         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) ready.engine.hostStarted()
+         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) ready.engine.enterFront()
++        lifecycleScope.launch { PrivateScreen.shown(ready).collect { PrivateScreen.hideFromRecents(this@MainActivity, it) } }
+         lifecycleScope.launch {
+             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                 launch { ready.externalLinks.collect(::openOutside) }
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/browse/PrivateScreen.kt b/apps/android/app/src/main/kotlin/com/ardia/android/browse/PrivateScreen.kt
+new file mode 100644
+index 0000000000..d6ba3963ae
+--- /dev/null
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/browse/PrivateScreen.kt
+@@ -0,0 +1,26 @@
++package com.ardia.android.browse
++
++import android.app.Activity
++import android.os.Build
++import android.view.WindowManager
++import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.distinctUntilChanged
++
++internal object PrivateScreen {
++    fun isShown(surface: Surface, selectedIsPrivate: Boolean, incognito: Boolean): Boolean =
++        incognito || (surface == Surface.Browsing && selectedIsPrivate)
++
++    fun shown(browser: Browser): Flow<Boolean> =
++        combine(browser.surface, browser.selectedTab, browser.incognito) { surface, selected, incognito ->
++            isShown(surface, selected?.isPrivate == true, incognito)
++        }.distinctUntilChanged()
++
++    fun hideFromRecents(activity: Activity, hidden: Boolean) {
++        when {
++            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> activity.setRecentsScreenshotEnabled(!hidden)
++            hidden -> activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
++            else -> activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
++        }
++    }
++}
+diff --git a/apps/android/app/src/test/kotlin/com/ardia/android/browse/PrivateScreenTest.kt b/apps/android/app/src/test/kotlin/com/ardia/android/browse/PrivateScreenTest.kt
+new file mode 100644
+index 0000000000..ac823199ff
+--- /dev/null
++++ b/apps/android/app/src/test/kotlin/com/ardia/android/browse/PrivateScreenTest.kt
+@@ -0,0 +1,31 @@
++package com.ardia.android.browse
++
++import java.io.File
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class PrivateScreenTest {
++    @Test
++    fun anythingIncognitoOnScreenIsHidden() {
++        for (surface in Surface.entries) for (selectedIsPrivate in listOf(false, true)) {
++            assertTrue("$surface", PrivateScreen.isShown(surface, selectedIsPrivate, incognito = true))
++        }
++        assertTrue(PrivateScreen.isShown(Surface.Browsing, selectedIsPrivate = true, incognito = false))
++    }
++
++    @Test
++    fun regularBrowsingKeepsItsPicture() {
++        for (surface in Surface.entries) assertFalse("$surface", PrivateScreen.isShown(surface, selectedIsPrivate = false, incognito = false))
++        for (surface in listOf(Surface.Start, Surface.Deck)) assertFalse("$surface", PrivateScreen.isShown(surface, selectedIsPrivate = true, incognito = false))
++    }
++
++    @Test
++    fun theActivityFollowsItFromTheMomentTheBrowserAttaches() {
++        val attach = File("src/main/kotlin/com/ardia/android/MainActivity.kt").readText().substringAfter("private fun attach(ready: Browser) {").substringBefore("\n    }\n")
++        val follows = "lifecycleScope.launch { PrivateScreen.shown(ready).collect { PrivateScreen.hideFromRecents(this@MainActivity, it) } }"
++        assertEquals(1, attach.split(follows).size - 1)
++        assertTrue("it must keep following in the background", attach.indexOf(follows) < attach.indexOf("repeatOnLifecycle"))
++    }
++}

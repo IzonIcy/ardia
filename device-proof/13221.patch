@@ -1,0 +1,313 @@
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt b/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt
+index eac8f0cbac..309f84063b 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/MainActivity.kt
+@@ -222,8 +222,7 @@ class MainActivity : ComponentActivity() {
+             is LinkAction.Tray -> {
+                 dismissCovers(ready)
+                 ready.showStart()
+-                ready.setIncognito(action.incognito)
+-                ready.openSearch(SearchOrigin.Start, action.query)
++                if (ready.setIncognito(action.incognito)) ready.openSearch(SearchOrigin.Start, action.query)
+             }
+             LinkAction.Voice -> {
+                 dismissCovers(ready)
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt b/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt
+index 18ad8cd63c..4415a0616e 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/browse/Browser.kt
+@@ -80,8 +80,8 @@ class Browser(
+     private val surfaceState = MutableStateFlow(Surface.Start)
+     val surface: StateFlow<Surface> = surfaceState.asStateFlow()
+ 
+-    private val incognitoState = MutableStateFlow(false)
+-    val incognito: StateFlow<Boolean> = incognitoState.asStateFlow()
++    private val incognitoGate = IncognitoGate({ engine.separatesPrivatePages }, { notice(IncognitoGate.NEEDS_WEBVIEW) })
++    val incognito: StateFlow<Boolean> = incognitoGate.shown
+ 
+     private val searchState = MutableStateFlow<SearchSession?>(null)
+     val search: StateFlow<SearchSession?> = searchState.asStateFlow()
+@@ -258,7 +258,6 @@ class Browser(
+         }
+         val selected = store.snapshot.value.selected()
+         if (selected != null) {
+-            incognitoState.value = selected.isPrivate
+             showTab(selected.id)
+         } else {
+             surfaceState.value = Surface.Start
+@@ -279,7 +278,7 @@ class Browser(
+         else -> AutoArchiveInterval.NEVER
+     }
+ 
+-    fun visibleTabs(privately: Boolean = incognitoState.value): List<Tab> {
++    fun visibleTabs(privately: Boolean = incognito.value): List<Tab> {
+         val snapshot = store.snapshot.value
+         return snapshot.visibleTabs(privately) { store.deckOrderFor(snapshot) }
+     }
+@@ -310,9 +309,13 @@ class Browser(
+ 
+     private fun showTabKeepingLine(id: String) {
+         val tab = tab(id) ?: return
++        if (!incognitoGate.show(tab.isPrivate)) {
++            closeIncognito()
++            showStart()
++            return
++        }
+         peekState.value?.let { if (!LinkPeek.keepsOpenOnShow(it.sourceTabId, id)) endPeek(lingers = false) }
+         if (store.snapshot.value.selectedId != id) store.apply(TabAction.Select(id))
+-        incognitoState.value = tab.isPrivate
+         closeTransient()
+         surfaceState.value = Surface.Browsing
+         val live = engine.existing(id)
+@@ -368,12 +371,10 @@ class Browser(
+         engine.show(null)
+     }
+ 
+-    fun setIncognito(on: Boolean) {
+-        incognitoState.value = on
+-    }
++    fun setIncognito(on: Boolean): Boolean = incognitoGate.show(on)
+ 
+     fun toggleDeckIncognito() {
+-        incognitoState.value = !incognitoState.value
++        setIncognito(!incognito.value)
+     }
+ 
+     private fun closeTransient() {
+@@ -399,12 +400,11 @@ class Browser(
+     }
+ 
+     fun newIncognitoTab() {
+-        incognitoState.value = true
+-        newTab()
++        if (setIncognito(true)) newTab()
+     }
+ 
+     fun newRegularTab() {
+-        incognitoState.value = false
++        setIncognito(false)
+         newTab()
+     }
+ 
+@@ -414,7 +414,7 @@ class Browser(
+     }
+ 
+     fun browseForMe(query: String) {
+-        val privately = incognitoState.value
++        val privately = incognito.value
+         searchState.value = null
+         reading.browseForMe(query, privately)
+     }
+@@ -424,7 +424,7 @@ class Browser(
+     }
+ 
+     fun toggleSearchIncognito() {
+-        incognitoState.value = !incognitoState.value
++        setIncognito(!incognito.value)
+     }
+ 
+     fun submit(text: String): Boolean {
+@@ -438,11 +438,11 @@ class Browser(
+     }
+ 
+     fun go(url: String, origin: TabOrigin = TabOrigin.TYPED) {
+-        if (origin == TabOrigin.SEARCH) NativeTelemetry.countPublic(Counted.Searches, incognitoState.value)
++        if (origin == TabOrigin.SEARCH) NativeTelemetry.countPublic(Counted.Searches, incognito.value)
+         val session = searchState.value
+         val edits = session?.editsTabId?.let(::tab)
+         searchState.value = null
+-        if (edits != null && edits.isPrivate == incognitoState.value) {
++        if (edits != null && edits.isPrivate == incognito.value) {
+             val page = engine.existing(edits.id)
+             if (page != null) {
+                 page.load(url)
+@@ -450,7 +450,7 @@ class Browser(
+                 return
+             }
+         }
+-        openTab(url, origin, incognitoState.value)
++        openTab(url, origin, incognito.value)
+     }
+ 
+     fun switchToTab(id: String) {
+@@ -468,6 +468,7 @@ class Browser(
+         title: String? = null,
+         savedState: ByteArray? = null,
+     ): String? {
++        if (!incognitoGate.admits(isPrivate)) return null
+         val insertAfter = if (!isPrivate && tab(after)?.isPrivate == true) null else after
+         val request = OpenRequest(
+             url = url,
+@@ -527,13 +528,13 @@ class Browser(
+     }
+ 
+     fun closeAll() {
+-        val privately = incognitoState.value
++        val privately = incognito.value
+         val ids = visibleTabs(privately).map { it.id }
+         store.apply(if (privately) TabAction.CloseAllPrivate else TabAction.CloseAll)
+         ids.forEach { forgetPage(it); pictures.forget(it) }
+         if (privately) {
+             clearPrivateSession()
+-            incognitoState.value = false
++            setIncognito(false)
+         }
+     }
+ 
+@@ -547,7 +548,7 @@ class Browser(
+         store.apply(TabAction.CloseAllPrivate)
+         ids.forEach { forgetPage(it); pictures.forget(it) }
+         clearPrivateSession()
+-        incognitoState.value = false
++        setIncognito(false)
+         if (surfaceState.value == Surface.Browsing) showDeck()
+     }
+ 
+@@ -592,6 +593,10 @@ class Browser(
+             warming.remove(id)
+             return
+         }
++        if (tab.isPrivate && !engine.separatesPrivatePages) {
++            warming.remove(id)
++            return
++        }
+         scope.launch {
+             try {
+                 val saved = if (tab.isPrivate) null else runCatching { store.tabs.loadState(tab.id) }.getOrNull()
+@@ -670,7 +675,7 @@ class Browser(
+         return when (surfaceState.value) {
+             Surface.Deck -> {
+                 val selected = selectedTab.value
+-                if (selected != null && selected.isPrivate == incognitoState.value) openDeckTab(selected) else showStart()
++                if (selected != null && selected.isPrivate == incognito.value) openDeckTab(selected) else showStart()
+                 true
+             }
+             Surface.Browsing -> {
+@@ -715,7 +720,7 @@ class Browser(
+     }
+ 
+     fun openLibrary(section: LibrarySection) {
+-        if (libraryState.value == null) NativeTelemetry.countPublic(Counted.LibraryOpened, incognitoState.value)
++        if (libraryState.value == null) NativeTelemetry.countPublic(Counted.LibraryOpened, incognito.value)
+         pageMenuState.value = false
+         libraryState.value = section
+     }
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/browse/IncognitoGate.kt b/apps/android/app/src/main/kotlin/com/ardia/android/browse/IncognitoGate.kt
+new file mode 100644
+index 0000000000..ef67c81427
+--- /dev/null
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/browse/IncognitoGate.kt
+@@ -0,0 +1,26 @@
++package com.ardia.android.browse
++
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++
++internal class IncognitoGate(private val separatesPrivatePages: () -> Boolean, private val refused: () -> Unit) {
++    private val state = MutableStateFlow(false)
++    val shown: StateFlow<Boolean> = state.asStateFlow()
++
++    fun admits(isPrivate: Boolean): Boolean {
++        if (!isPrivate || separatesPrivatePages()) return true
++        refused()
++        return false
++    }
++
++    fun show(on: Boolean): Boolean {
++        val admitted = admits(on)
++        state.value = on && admitted
++        return admitted
++    }
++
++    companion object {
++        const val NEEDS_WEBVIEW = "Update Android System WebView to use Incognito"
++    }
++}
+diff --git a/apps/android/app/src/main/kotlin/com/ardia/android/ui/AppRoot.kt b/apps/android/app/src/main/kotlin/com/ardia/android/ui/AppRoot.kt
+index 7e67144b12..494377fdc2 100644
+--- a/apps/android/app/src/main/kotlin/com/ardia/android/ui/AppRoot.kt
++++ b/apps/android/app/src/main/kotlin/com/ardia/android/ui/AppRoot.kt
+@@ -176,8 +176,7 @@ private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit) {
+         if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+         val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
+         if (spoken.isNotEmpty()) {
+-            browser.setIncognito(voicePrivate)
+-            browser.submit(spoken)
++            if (browser.setIncognito(voicePrivate)) browser.submit(spoken)
+         }
+     }
+     val startVoiceSearch: () -> Unit = {
+diff --git a/apps/android/app/src/test/kotlin/com/ardia/android/browse/IncognitoGateTest.kt b/apps/android/app/src/test/kotlin/com/ardia/android/browse/IncognitoGateTest.kt
+new file mode 100644
+index 0000000000..0f5226c0d4
+--- /dev/null
++++ b/apps/android/app/src/test/kotlin/com/ardia/android/browse/IncognitoGateTest.kt
+@@ -0,0 +1,67 @@
++package com.ardia.android.browse
++
++import java.io.File
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class IncognitoGateTest {
++    private val main = File("src/main/kotlin/com/ardia/android")
++    private val browser = main.resolve("browse/Browser.kt").readText()
++
++    private fun body(signature: String): String = browser.substringAfter(signature, "").substringBefore("\n    }\n").also { assertTrue(signature, it.isNotEmpty()) }
++
++    @Test
++    fun anOldWebViewNeverShowsIncognitoWhateverTheOrder() {
++        val steps = listOf(true, false)
++        for (first in steps) for (second in steps) for (third in steps) {
++            var refusals = 0
++            val gate = IncognitoGate({ false }, { refusals++ })
++            for (on in listOf(first, second, third)) {
++                assertEquals(!on, gate.show(on))
++                assertFalse(gate.shown.value)
++            }
++            assertEquals(listOf(first, second, third).count { it }, refusals)
++        }
++    }
++
++    @Test
++    fun aCurrentWebViewSwitchesIncognitoWithoutAMessage() {
++        val gate = IncognitoGate({ true }, { throw AssertionError("refused") })
++        for (on in listOf(true, true, false, true, false)) {
++            assertTrue(gate.show(on))
++            assertEquals(on, gate.shown.value)
++        }
++    }
++
++    @Test
++    fun onlyPrivateTabsAreRefused() {
++        var refusals = 0
++        val gate = IncognitoGate({ false }, { refusals++ })
++        assertTrue(gate.admits(isPrivate = false))
++        assertEquals(0, refusals)
++        assertFalse(gate.admits(isPrivate = true))
++        assertEquals(1, refusals)
++    }
++
++    @Test
++    fun aPrivateTabIsRefusedBeforeItExists() {
++        val opens = body("    fun openTab(").substringAfter("): String? {")
++        assertTrue(opens.trimStart().startsWith("if (!incognitoGate.admits(isPrivate)) return null"))
++        val shows = body("    private fun showTabKeepingLine(id: String) {")
++        assertTrue(shows.indexOf("incognitoGate.show(tab.isPrivate)") in 0 until shows.indexOf("livePage(tab)"))
++        val warms = body("    fun warmTab(id: String) {")
++        assertTrue(warms.indexOf("separatesPrivatePages") in 0 until warms.indexOf("engine.open("))
++    }
++
++    @Test
++    fun aRefusalNeverContinuesInARegularTab() {
++        val switches = Regex("""(if \()?\w*\.?setIncognito\((?!false\))[^)]*\)+""")
++        val callers = listOf("MainActivity.kt", "ui/AppRoot.kt").map { main.resolve(it).readText() }
++        for (call in callers.flatMap { switches.findAll(it).map(MatchResult::value).toList() }) {
++            assertTrue("$call ignores a refusal", call.startsWith("if ("))
++        }
++        assertTrue("if (setIncognito(true)) newTab()" in body("    fun newIncognitoTab() {"))
++    }
++}
