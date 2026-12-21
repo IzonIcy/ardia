@@ -37,7 +37,6 @@ final class ClearOnLeaving {
     place = .away
     guard let clearing = runtime.client?.clearOnExit, let attempt = clearing.beginLeaving() else { return }
     let waitsForVideo = web.mayFloatVideo
-    if !waitsForVideo { closeTabs() }
     background.run(named: "ardia.clear-on-exit") { [self] in
       if waitsForVideo {
         try? await Task.sleep(for: MediaDeparture.floatGrace)

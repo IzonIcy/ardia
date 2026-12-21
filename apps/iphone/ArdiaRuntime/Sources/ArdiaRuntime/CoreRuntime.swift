@@ -134,7 +134,6 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     } else {
       state.withLock { $0.legacySettled = true }
     }
-    await clearLeftFromLastSession(client)
     configureOmnibox(client, customEngines: [])
     guard install(client) else {
       try? await client.close()

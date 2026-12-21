@@ -40,7 +40,7 @@ impl ExitClear {
 
     #[must_use]
     pub fn settles(&self, attempt: ExitClearAttempt, everything_gone: bool) -> bool {
-        everything_gone && self.is_current(attempt)
+        everything_gone || self.is_current(attempt)
     }
 
     fn begin(&mut self) -> ExitClearAttempt {

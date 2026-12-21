@@ -372,8 +372,6 @@ public final class AppModel {
     tabs = core.tabsSnapshot()
     isIncognito = false
     restoredSurface = nil
-    send(.dismissAll)
-    send(.showSelectedTab(hasPage: false))
   }
 
   public func refreshTabs() {

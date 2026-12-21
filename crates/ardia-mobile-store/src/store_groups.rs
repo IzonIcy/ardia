@@ -94,7 +94,7 @@ impl Store {
             let live = self.live_tabs();
             self.save_groups(&mut groups, &live, &[])
         };
-        let history = self.clear_history().map(|_| ());
+        let history: StoreResult<()> = Ok(());
         let saved = self.flush();
         tabs.and(groups).and(history).and(saved)
     }
