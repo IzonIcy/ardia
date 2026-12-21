@@ -546,7 +546,8 @@ impl BrowserWindowView {
                 | HostTopics::PICTURES
                 | HostTopics::MENU_CLOSED
                 | HostTopics::MENU_BAR
-                | HostTopics::PAGE_PRESSED,
+                | HostTopics::PAGE_PRESSED
+                | HostTopics::PEOPLE,
             window,
             cx,
             Self::on_host_data,
@@ -874,6 +875,9 @@ impl BrowserWindowView {
     }
 
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drop_menu_without_target() {
+            cx.notify();
+        }
         if topics.contains(HostTopics::PAGE_PRESSED)
             && self.host.take_page_press(&self.window_id)
             && (self.overlay_state.occludes_page || self.swipe.engaged())
@@ -1112,7 +1116,7 @@ impl BrowserWindowView {
             window.remove_window();
             return;
         };
-        crate::popovers::menu_target::drop_menu_without_target(&self.state, &mut self.ui.menu);
+        self.drop_menu_without_target();
         self.settle_picture(cx);
         crate::sidebar::tab_switcher::note_closed_after_asking(
             &self.state,
