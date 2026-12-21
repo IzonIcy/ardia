@@ -1784,7 +1784,7 @@ jobs:
             .gpui-target
           key: *cargo-x86-64
       - id: save-rustup-cache
-        if: ${{ success() && steps.engine.outputs.available == 'true' && needs.preflight.outputs.cache_scope == 'true' && steps.rustup-cache.outcome == 'success' && steps.rustup-cache.outputs.cache-hit != 'true' }}
+        if: needs.preflight.outputs.cache_scope == 'true' && steps.rustup-cache.outcome == 'success' && steps.rustup-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ steps.cargo-inputs.outputs.path }}
