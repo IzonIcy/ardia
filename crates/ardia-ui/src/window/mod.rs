@@ -23,6 +23,7 @@ pub mod frozen_page;
 pub mod full_screen_restore;
 pub mod hover_hold;
 pub mod layout;
+pub(crate) mod keyboard_claim;
 pub mod leaving_key;
 pub mod motion;
 pub mod native_views;
