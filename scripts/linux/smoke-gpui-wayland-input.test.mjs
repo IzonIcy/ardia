@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
-import { NEW_TAB_KEYS, PAGE_TYPING_KEYS, TYPED_TEXT, focusedSwayView, parseArgs, runSmoke, tryConnectUnix, typingProblem, verifyWaylandChromeInput } from "./smoke-gpui.mjs";
+import { NEW_TAB_KEYS, PAGE_TYPING_KEYS, TYPED_TEXT, focusedSwayView, parseArgs, runSmoke, tryConnectUnix, typingProblem, verifyPagesAfterLeavePage, verifyWaylandChromeInput } from "./smoke-gpui.mjs";
 import { describe, test } from "node:test";
 import { WTYPE_MODIFIER_KEYS, wtypeKeycodes, makeTempDir, alive, fakeSway, fakeSwaymsg, fakeWtype, swayTree, waylandApp, waylandOptions, failingWaylandSmoke, deafChromeOptions, toolClock, script } from "./smoke-gpui-fixtures.mjs";
 
@@ -24,6 +24,66 @@ test("a nearest engine's input gap with no web page open is a warning, and the s
 test("parseArgs takes --allow-chrome-input-gap", () => {
   assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out"]).allowChromeInputGap, false);
   assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--allow-chrome-input-gap"]).allowChromeInputGap, true);
+});
+
+function browserWithLeavePage({ blocked = [] } = {}) {
+  const server = { url: "http://smoke/", leaveUrl: "http://leave/", log: [], events: (type) => server.log.filter((entry) => entry === type) };
+  const tabs = [{ id: "kept", url: server.url }];
+  let active = "kept";
+  let armed = false;
+  let dialog = false;
+  let now = 0;
+  const reach = (type) => {
+    if (!(dialog && blocked.includes(type))) server.log.push(type);
+  };
+  return {
+    server,
+    clock: () => (now += 50),
+    exited: () => null,
+    stageTimeoutMs: 400,
+    locate: async () => ({ x: 1, y: 1 }),
+    click: async () => reach("click"),
+    wheel: async () => reach("wheel"),
+    keys: async (args) => {
+      if (args.includes("w")) {
+        tabs.splice(tabs.findIndex((tab) => tab.id === active), 1);
+        dialog = armed;
+        return;
+      }
+      reach("input");
+      if (active === "leaving") {
+        armed = true;
+        server.log.push("leaveArmed");
+      }
+    },
+    control: async (method, params) => {
+      if (method === "activate_tab") active = params.tab;
+      if (method !== "new_tab") return [...tabs];
+      active = params.url === server.leaveUrl ? "leaving" : `tab-${tabs.length}`;
+      tabs.push({ id: active, url: params.url });
+      server.log.push("ready");
+      return { tab: active };
+    },
+  };
+}
+
+test("pages that still take a click, a key and a scroll after a leave page closed pass", async () => {
+  const results = [];
+  await verifyPagesAfterLeavePage({ ...browserWithLeavePage(), results });
+  assert.match(results.join("\n"), /^PASS  leave page: /);
+});
+
+for (const [type, what] of [["click", "a click"], ["input", "a key"], ["wheel", "a scroll"]]) {
+  test(`pages that lose ${what} once a leave page closed fail`, async () => {
+    const results = [];
+    await assert.rejects(verifyPagesAfterLeavePage({ ...browserWithLeavePage({ blocked: [type] }), results }), new RegExp(`the page open before it to take ${what} after a page with a leave handler closed`));
+    assert.deepEqual(results, []);
+  });
+}
+
+test("parseArgs checks the leave page unless told not to", () => {
+  assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out"]).leavePage, true);
+  assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--no-leave-page"]).leavePage, false);
 });
 
 test("one click that reaches the page twice fails the Wayland smoke", async (t) => {
