@@ -1,5 +1,6 @@
 package com.ardia.research
 
+import com.ardia.browser.SystemTrust
 import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.ProtocolException
@@ -34,15 +35,17 @@ class ResearchDns(private val resolver: Dns = Dns.SYSTEM) : Dns {
 }
 
 class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketFactory? = null, cache: Cache? = null) {
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .cookieJar(CookieJar.NO_COOKIES)
-        .cache(cache)
-        .proxy(Proxy.NO_PROXY)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .dns(dns)
-        .apply { if (socketFactory != null) socketFactory(socketFactory) }
-        .build()
+    private val client: OkHttpClient by lazy {
+        SystemTrust.client()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .cache(cache)
+            .proxy(Proxy.NO_PROXY)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(dns)
+            .apply { if (socketFactory != null) socketFactory(socketFactory) }
+            .build()
+    }
 
     suspend fun <T> exchange(request: Request, timeoutMillis: Long, allowsHop: (HttpUrl) -> Boolean = ResearchAddressPolicy::allowsUrl, read: (Response) -> T): T = coroutineScope {
         val calls = Calls()
