@@ -3336,7 +3336,7 @@ impl AppCoordinator {
                 frozen: _,
                 temporary: _,
                 favicon_url,
-                committed_url: _,
+                committed_url,
                 committed_origin: _,
                 document_origin: _,
                 committed_http_status: _,
@@ -3434,7 +3434,7 @@ impl AppCoordinator {
                     tab: tab.clone(),
                     update,
                 });
-                if !*discarded {
+                if !*discarded && !favicon_site_changed(committed_url, url) {
                     self.resync_icon(&tab, favicon_url.as_deref());
                 }
                 if was_opening {

@@ -202,3 +202,29 @@ fn a_resync_keeps_what_an_engine_does_not_report() {
     assert_eq!(listed(&world).favicon.as_deref(), Some(ICON));
     assert!(listed(&world).live.fullscreen);
 }
+
+#[test]
+fn a_resync_before_a_new_site_commits_does_not_bring_the_old_icon_back() {
+    let (world, tab, page) = hidden_page();
+    world
+        .engine
+        .set_committed_page(page, "https://a.example/")
+        .expect("the old page");
+    world
+        .engine
+        .set_page_look(page, Some(ICON), None)
+        .expect("the old page's icon");
+    world
+        .engine
+        .set_page(page, "https://a.example/", false)
+        .expect("the old page shows");
+    resync_after_dropped_events(&world);
+    let icon = |world: &World| world.app.store().snapshot().tabs[&tab].favicon.clone();
+    assert_eq!(icon(&world).as_deref(), Some(ICON));
+    world
+        .engine
+        .set_page(page, "https://b.example/", true)
+        .expect("a new site starts loading");
+    resync_after_dropped_events(&world);
+    assert_eq!(icon(&world), None);
+}

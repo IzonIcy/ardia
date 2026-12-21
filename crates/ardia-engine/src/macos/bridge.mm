@@ -211,6 +211,7 @@ static NSString *StageSharedImage(NSData *image) {
 @end
 
 namespace {
+const void *const kPageFullscreenKey = &kPageFullscreenKey;
 void ReplyForDelegateAttempt(uint64_t attempt, BOOL quit);
 }
 
@@ -807,7 +808,6 @@ id NoOcclusionChecker(id, SEL) {
 namespace hosted {
 
 const void *const kHostedClassKey = &kHostedClassKey;
-const void *const kPageFullscreenKey = &kPageFullscreenKey;
 ArdiaHostedWindowHooks gHooks = {};
 std::atomic<bool> gActive{false};
 
