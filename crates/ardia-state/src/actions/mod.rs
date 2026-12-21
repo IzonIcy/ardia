@@ -12,7 +12,6 @@ use crate::ids::{
 };
 use crate::model::{Frame, Millis, Orientation, PageEngine, PageKind, TabLayout, TabPage, TabPin};
 use crate::omnibox::url::resolve_input;
-use crate::persistence::session::held;
 use crate::profiles::{ColorChoice, Profile};
 use crate::settings::{AfterClosingTab, NewTabPosition, OnLaunch, SettingsPatch};
 use crate::shortcuts::{Shortcut, reset_override, set_override};

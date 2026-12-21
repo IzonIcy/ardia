@@ -482,7 +482,14 @@ fn until_joined(
     })
 }
 
+pub fn joins_after_restore(s: &BrowserState, scope: &ScopeState) -> bool {
+    s.holds_saved_session() && claims::joining(scope)
+}
+
 pub fn prepare_scope(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
+    if cx.host.state().holds_saved_session() {
+        return;
+    }
     open_tabs::prepare(cx, profile, state);
     keep_folds(cx, profile, state);
 }

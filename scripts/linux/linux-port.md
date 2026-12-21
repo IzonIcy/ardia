@@ -2625,8 +2625,8 @@ Mac leaves `source` out too when it doesn't know.
   window of its own for either switch. At launch the app reads them from its launch arguments (`take_launch` in
   `crates/ardia-app/src/launch_open.rs`): a cold `--incognito` launch opens only an Ardia private window holding all
   the launch's links, which never reach a regular window or Little Ardia. The saved windows stay held, unrestored but
-  written back with every save (`LoadOptions::hold_saved_windows`), so the next normal launch restores them, and
-  `--new-window` with links
+  written back with every save (`LoadOptions::hold_saved_windows`), so the next normal launch restores them; until
+  then pins and open tabs don't sync, and changes from other devices wait for that launch. `--new-window` with links
   opens them all in a new window after `tab.opening` decides its first link, as for a link from another app. A second
   launch with either switch reaches a running Ardia through Chromium's singleton. `ShellWindowFor`
   (`ac_linux_open_urls.cc`) turns it into a window request with `private` set for `--incognito` and the launch's links

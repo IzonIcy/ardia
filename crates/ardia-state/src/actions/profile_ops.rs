@@ -209,7 +209,7 @@ impl Tx<'_> {
             }
         }
         let persisted = Arc::make_mut(&mut self.s.persisted);
-        persisted.held = held::without_profile(&persisted.held, id, &fallback);
+        persisted.edit_held(|held| held.drop_profile(id, &fallback));
         persisted.parked_pins.shift_remove(id);
         persisted.pin_choices.shift_remove(id.as_str());
         persisted.pin_sync.shift_remove(id.as_str());
@@ -368,11 +368,11 @@ impl Tx<'_> {
             }
         }
         self.drop_window_overrides(applied.auto_hide_changed, clear_tab_layouts);
-        held::drop_layout_overrides(
-            &mut self.s.persisted,
-            applied.auto_hide_changed,
-            clear_tab_layouts,
-        );
+        if applied.auto_hide_changed || clear_tab_layouts {
+            Arc::make_mut(&mut self.s.persisted).edit_held(|held| {
+                held.drop_layout_overrides(applied.auto_hide_changed, clear_tab_layouts)
+            });
+        }
     }
 
     fn follow_default_page_zoom(&mut self, was: f64, now: f64) {

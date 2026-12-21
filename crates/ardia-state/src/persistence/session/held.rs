@@ -44,76 +44,49 @@ impl HeldSession {
         }
     }
 
-    pub(crate) fn without_profile(
-        &self,
-        profile: &ProfileId,
-        fallback: &ProfileId,
-    ) -> Option<Self> {
-        let touched = self.tabs.values().any(|t| &t.profile_id == profile)
-            || self.groups.values().any(|g| &g.profile_id == profile)
-            || self.windows.values().any(|w| &w.profile_id == profile);
-        if !touched {
-            return None;
-        }
-        let mut held = self.clone();
-        held.tabs.retain(|_, t| &t.profile_id != profile);
-        held.groups.retain(|_, g| &g.profile_id != profile);
-        for w in held.windows.values_mut() {
-            w.tab_ids.retain(|t| held.tabs.contains_key(t));
+    pub(crate) fn drop_profile(&mut self, profile: &ProfileId, fallback: &ProfileId) {
+        self.tabs.retain(|_, t| &t.profile_id != profile);
+        self.groups.retain(|_, g| &g.profile_id != profile);
+        for w in self.windows.values_mut() {
+            w.tab_ids.retain(|t| self.tabs.contains_key(t));
             w.active_tab_ids.shift_remove(profile);
             if &w.profile_id == profile {
                 w.profile_id = fallback.clone();
             }
         }
-        Some(held)
     }
 
-    pub(crate) fn without_pins_of(&self, profiles: &HashSet<ProfileId>, now: Millis) -> Self {
-        let mut held = self.clone();
-        let pinned_groups: HashSet<GroupId> = held
+    pub(crate) fn drop_pins_of(&mut self, profile: &ProfileId, now: Millis) {
+        let pinned_group = |g: &TabGroup| g.pinned && &g.profile_id == profile;
+        let in_pinned_group: HashSet<TabId> = self
             .groups
             .values()
-            .filter(|g| g.pinned && profiles.contains(&g.profile_id))
-            .map(|g| g.id.clone())
-            .collect();
-        let in_pinned_group: HashSet<TabId> = held
-            .groups
-            .values()
-            .filter(|g| pinned_groups.contains(&g.id))
+            .filter(|g| pinned_group(g))
             .flat_map(|g| g.tab_ids.iter().cloned())
             .collect();
-        held.tabs.retain(|id, t| {
-            !profiles.contains(&t.profile_id) || !(t.is_pinned() || in_pinned_group.contains(id))
+        self.tabs.retain(|id, t| {
+            &t.profile_id != profile || !(t.is_pinned() || in_pinned_group.contains(id))
         });
-        held.groups.retain(|id, _| !pinned_groups.contains(id));
-        for w in held.windows.values_mut() {
-            w.tab_ids.retain(|t| held.tabs.contains_key(t));
-            w.active_tab_ids.retain(|_, t| held.tabs.contains_key(t));
-            let shows_profile = w.tab_ids.iter().any(|t| {
-                held.tabs
-                    .get(t)
-                    .is_some_and(|t| t.profile_id == w.profile_id)
-            });
+        self.groups.retain(|_, g| !pinned_group(g));
+        for w in self.windows.values_mut() {
+            w.tab_ids.retain(|t| self.tabs.contains_key(t));
+            w.active_tab_ids.retain(|_, t| self.tabs.contains_key(t));
+            let shows_profile = w
+                .tab_ids
+                .iter()
+                .any(|t| self.tabs[t].profile_id == w.profile_id);
             if !shows_profile {
                 let shell = TabId::new(format!("{}-held", w.id));
                 let tab = Tab::new(shell.clone(), w.id.clone(), w.profile_id.clone(), "", now);
-                held.tabs.insert(shell.clone(), tab);
+                self.tabs.insert(shell.clone(), tab);
                 w.active_tab_ids.insert(w.profile_id.clone(), shell.clone());
                 w.tab_ids.push(shell);
             }
         }
-        held
     }
 
-    fn without_layout_overrides(&self, auto_hide: bool, tab_layout: bool) -> Option<Self> {
-        let overridden = |w: &BrowserWindow| {
-            (auto_hide && w.auto_hide_tabs.is_some()) || (tab_layout && w.tab_layout.is_some())
-        };
-        if !self.windows.values().any(overridden) {
-            return None;
-        }
-        let mut held = self.clone();
-        for w in held.windows.values_mut() {
+    pub(crate) fn drop_layout_overrides(&mut self, auto_hide: bool, tab_layout: bool) {
+        for w in self.windows.values_mut() {
             if auto_hide {
                 w.auto_hide_tabs = None;
             }
@@ -121,7 +94,6 @@ impl HeldSession {
                 w.tab_layout = None;
             }
         }
-        Some(held)
     }
 
     pub fn saved_windows(&self) -> impl Iterator<Item = &BrowserWindow> + Clone {
@@ -133,6 +105,10 @@ impl HeldSession {
 }
 
 impl BrowserState {
+    pub fn holds_saved_session(&self) -> bool {
+        self.persisted.held.is_some()
+    }
+
     pub(crate) fn with_held_pins_parked(mut self, now: Millis) -> BrowserState {
         let Some(held) = self.persisted.held.clone() else {
             return self;
@@ -166,38 +142,11 @@ impl BrowserState {
     }
 }
 
-pub(crate) fn without_profile(
-    held: &Option<Arc<HeldSession>>,
-    profile: &ProfileId,
-    fallback: &ProfileId,
-) -> Option<Arc<HeldSession>> {
-    let pruned = held
-        .as_ref()
-        .and_then(|h| h.without_profile(profile, fallback));
-    pruned.map(Arc::new).or_else(|| held.clone())
-}
-
-pub(crate) fn drop_layout_overrides(
-    persisted: &mut Arc<Persisted>,
-    auto_hide: bool,
-    tab_layout: bool,
-) {
-    let cleared = persisted
-        .held
-        .as_ref()
-        .and_then(|h| h.without_layout_overrides(auto_hide, tab_layout));
-    if let Some(held) = cleared {
-        Arc::make_mut(persisted).held = Some(Arc::new(held));
-    }
-}
-
-pub(crate) fn drop_adopted_pins(persisted: &mut Arc<Persisted>, profile: &ProfileId, now: Millis) {
-    let stripped = persisted
-        .held
-        .as_ref()
-        .map(|h| h.without_pins_of(&HashSet::from([profile.clone()]), now));
-    if let Some(held) = stripped {
-        Arc::make_mut(persisted).held = Some(Arc::new(held));
+impl Persisted {
+    pub(crate) fn edit_held(&mut self, edit: impl FnOnce(&mut HeldSession)) {
+        if let Some(held) = &mut self.held {
+            edit(Arc::make_mut(held));
+        }
     }
 }
 
@@ -224,15 +173,12 @@ mod tests {
         }
         held.windows.insert(window.clone(), row);
         held.window_order.push(window.clone());
-        assert_eq!(held.without_profile(&ProfileId::new("other"), &kept), None);
-        let pruned = held
-            .without_profile(&gone, &kept)
-            .expect("the profile had held rows");
+        held.drop_profile(&gone, &kept);
         assert_eq!(
-            pruned.tabs.keys().cloned().collect::<Vec<_>>(),
+            held.tabs.keys().cloned().collect::<Vec<_>>(),
             [TabId::new("a")]
         );
-        let row = &pruned.windows[&window];
+        let row = &held.windows[&window];
         assert_eq!(row.tab_ids, [TabId::new("a")]);
         assert_eq!(row.profile_id, kept);
         assert!(!row.active_tab_ids.contains_key(&gone));
@@ -262,15 +208,11 @@ mod tests {
         }
         held.windows.insert(window.clone(), row);
         held.window_order.push(window.clone());
-        let stripped = held.without_pins_of(&HashSet::from([shown.clone()]), 0);
-        let row = &stripped.windows[&window];
+        held.drop_pins_of(&shown, 0);
+        let row = &held.windows[&window];
         assert_eq!(row.profile_id, shown);
-        assert!(
-            row.tab_ids
-                .iter()
-                .any(|t| stripped.tabs[t].profile_id == shown)
-        );
+        assert!(row.tab_ids.iter().any(|t| held.tabs[t].profile_id == shown));
         assert!(row.active_tab_ids.contains_key(&shown));
-        assert!(!stripped.tabs.contains_key(&TabId::new("pin")));
+        assert!(!held.tabs.contains_key(&TabId::new("pin")));
     }
 }

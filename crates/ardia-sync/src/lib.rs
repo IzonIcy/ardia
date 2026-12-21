@@ -29,6 +29,8 @@ mod crash_tests;
 #[cfg(test)]
 mod growth_invariants;
 #[cfg(test)]
+mod held_session_tests;
+#[cfg(test)]
 mod join_claims_tests;
 #[cfg(test)]
 mod phone_interop_tests;
@@ -1942,6 +1944,11 @@ impl SyncEngine {
                 .scopes
                 .entry(scope.clone())
                 .or_insert_with(|| links::scope_for_link(&link));
+            if !retire
+                && adapters::pinned::joins_after_restore(&view.state(), &inner.scopes[&scope])
+            {
+                continue;
+            }
             let cx = self.context(&inner, device, Some(&view));
             let mut prepared = None;
             if !retire && let Some(state) = inner.scopes.get_mut(&scope) {
