@@ -482,14 +482,19 @@ fn until_joined(
     })
 }
 
-pub fn joins_after_restore(s: &BrowserState, scope: &ScopeState) -> bool {
-    s.holds_saved_session() && claims::joining(scope)
-}
-
-pub fn prepare_scope(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
-    if cx.host.state().holds_saved_session() {
-        return;
+pub fn prepare_scope(
+    cx: &CycleContext,
+    profile: &ProfileId,
+    state: &mut ScopeState,
+) -> Option<(HashSet<String>, HashSet<String>)> {
+    let session_held = cx.host.state().holds_saved_session();
+    if claims::waits_for_restore(session_held, state) {
+        return None;
     }
-    open_tabs::prepare(cx, profile, state);
-    keep_folds(cx, profile, state);
+    state.track_touched();
+    if !session_held {
+        open_tabs::prepare(cx, profile, state);
+        keep_folds(cx, profile, state);
+    }
+    Some(state.take_touched())
 }

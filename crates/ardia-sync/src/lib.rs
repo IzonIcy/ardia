@@ -1944,20 +1944,12 @@ impl SyncEngine {
                 .scopes
                 .entry(scope.clone())
                 .or_insert_with(|| links::scope_for_link(&link));
-            if !retire
-                && adapters::pinned::joins_after_restore(&view.state(), &inner.scopes[&scope])
-            {
-                continue;
-            }
             let cx = self.context(&inner, device, Some(&view));
-            let mut prepared = None;
             if !retire && let Some(state) = inner.scopes.get_mut(&scope) {
-                state.track_touched();
-                adapters::pinned::prepare_scope(&cx, &profile, state);
-                prepared = Some(state.take_touched());
+                let Some(touched) = adapters::pinned::prepare_scope(&cx, &profile, state) else {
+                    continue;
+                };
                 view.refresh();
-            }
-            if let Some(touched) = prepared {
                 inner.writer.owe(&scope, touched);
             }
             let mut list = adapters::profile_adapters(&cx, &profile, retire, force_passwords);

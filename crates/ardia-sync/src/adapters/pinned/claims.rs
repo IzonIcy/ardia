@@ -15,6 +15,10 @@ pub fn joining(state: &ScopeState) -> bool {
     state.await_remote == Some(true) && !state.joined
 }
 
+pub fn waits_for_restore(session_held: bool, state: &ScopeState) -> bool {
+    session_held && joining(state)
+}
+
 pub fn pair_up<L, R>(
     locals: &[L],
     remotes: &[R],
