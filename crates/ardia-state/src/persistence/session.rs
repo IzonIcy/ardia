@@ -121,6 +121,7 @@ pub struct LoadOptions {
     pub restore_session: Option<bool>,
     pub restore_tabs_unloaded: Option<bool>,
     pub retired_defaults_wait_for_sync: bool,
+    pub private_window_only: bool,
 }
 
 impl LoadOptions {

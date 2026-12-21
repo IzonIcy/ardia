@@ -210,7 +210,12 @@ pub fn load_state(
                         .collect()
                 })
                 .ok();
-            let loaded = session::load(dir, options, now, |data| BrowserState::hydrate(data, now));
+            let loaded = session::load(dir, options, now, |data| {
+                match options.private_window_only {
+                    true => BrowserState::asleep_from(data, now),
+                    false => BrowserState::hydrate(data, now),
+                }
+            });
             let downloads = match downloads {
                 Some(handle) => handle
                     .join()
@@ -523,10 +528,32 @@ impl BrowserStore {
                 return Err(Mismatch);
             }
             let next = state.settled_after(base, now, &self.shared.ids);
+            if next.reaches_the_sleeping_session(base) {
+                self.wake_from(base, stamp);
+                return Err(Mismatch);
+            }
             self.install(&current, next, stamp);
         }
         self.deliver();
         Ok(())
+    }
+
+    fn wake_from(&self, current: &BrowserState, stamp: UpdateStamp) -> bool {
+        let Some(awake) = current.awake((self.clock)(), &self.shared.ids) else {
+            return false;
+        };
+        self.install(current, awake, stamp);
+        true
+    }
+
+    pub fn wake_session(&self) -> bool {
+        let stamp = self.stamp_now();
+        let woke = {
+            let _commit = self.shared.committing.write();
+            self.admits() && self.wake_from(&self.snapshot(), stamp)
+        };
+        self.deliver();
+        woke
     }
 
     pub fn replace(&self, state: BrowserState) {

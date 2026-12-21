@@ -86,6 +86,7 @@ pub struct BrowserState {
     pub persisted: Arc<Persisted>,
     pub deselected: Arc<crate::auto_clean_up::Deselected>,
     pub last_tab_keeps_window: bool,
+    pub(crate) asleep: Option<asleep::AsleepSession>,
     pub(crate) lookups: FastLookups,
 }
 
@@ -97,6 +98,7 @@ pub struct LinkDecision {
     pub by: Option<RoutedBy>,
 }
 
+mod asleep;
 mod session;
 
 fn to_json<T: serde::Serialize>(value: &T) -> Value {
@@ -267,6 +269,7 @@ impl BrowserState {
             deselected,
             lookups: _,
             frozen_count: _,
+            asleep: _,
             last_tab_keeps_window,
         } = self;
         Arc::ptr_eq(profiles, &other.profiles)

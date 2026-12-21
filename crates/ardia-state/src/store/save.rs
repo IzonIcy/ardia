@@ -21,7 +21,9 @@ pub(super) fn save_dirty(
             errors.push(e);
         }
     };
-    if dirty.session {
+    let woken = state.awake(now, &IdGen::new(now)).map(Arc::new);
+    if dirty.session && !state.has_nothing_to_save() {
+        let state = woken.as_ref().unwrap_or(state);
         let unchanged = revision.is_some() && pin_guard.saved_revision == revision;
         let prepared = if unchanged {
             Ok(PinBackupOutcome::None)

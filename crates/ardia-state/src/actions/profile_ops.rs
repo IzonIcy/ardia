@@ -367,6 +367,10 @@ impl Tx<'_> {
             }
         }
         self.drop_window_overrides(applied.auto_hide_changed, clear_tab_layouts);
+        if clear_tab_layouts && let Some(asleep) = &mut self.s.asleep {
+            asleep.layout_chosen = true;
+            self.out.changes.note(Topics::SETTINGS, false);
+        }
     }
 
     fn follow_default_page_zoom(&mut self, was: f64, now: f64) {

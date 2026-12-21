@@ -62,6 +62,33 @@ impl BrowserState {
         now: Millis,
         ids: &IdGen,
     ) -> Result<(BrowserState, Outcome), ActionError> {
+        if !self.is_asleep() {
+            return self.reduce_loaded(action, now, ids);
+        }
+        let asleep = self.reduce_loaded(action.clone(), now, ids);
+        if let Ok((next, _)) = &asleep
+            && !next.reaches_the_sleeping_session(self)
+        {
+            return asleep;
+        }
+        let awake = self.awake(now, ids).unwrap_or_default();
+        match awake.reduce_loaded(action, now, ids) {
+            Ok((next, mut out)) => {
+                out.changes.topics = Topics::ALL;
+                out.changes.cosmetic_only = false;
+                Ok((next, out))
+            }
+            Err(_) if asleep.is_err() => asleep,
+            Err(problem) => Err(problem),
+        }
+    }
+
+    fn reduce_loaded(
+        &self,
+        action: Action,
+        now: Millis,
+        ids: &IdGen,
+    ) -> Result<(BrowserState, Outcome), ActionError> {
         if let Action::TearOffTabs { tabs, frame } = &action {
             return self.tear_off(tabs, *frame, now, ids);
         }

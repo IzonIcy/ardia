@@ -373,6 +373,10 @@ impl AppCoordinator {
     }
 
     pub(crate) fn try_open_home_window(&self, profile: Option<ProfileId>) -> bool {
+        if self.store().wake_session() {
+            self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
+            return true;
+        }
         let state = self.store().snapshot();
         let place = NewTabPlace {
             profile: home_window_profile(&state, profile.clone()),
