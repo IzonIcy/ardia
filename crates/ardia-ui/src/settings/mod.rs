@@ -491,6 +491,7 @@ impl SettingsWindowView {
         view.backdrop.apply(window, motion_clock::now());
         view.refresh_system();
         sync_sheets::start(&mut view, cx);
+        window.set_dispatch_fallback(&view.focus);
         window.focus(&view.focus, cx);
         if let Some(destination) = requested {
             view.land(destination, window, cx);

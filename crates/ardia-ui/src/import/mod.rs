@@ -201,6 +201,7 @@ impl ImportWindowView {
             motion_clock::now(),
         );
         view.backdrop.apply(window, motion_clock::now());
+        window.set_dispatch_fallback(&view.focus);
         window.focus(&view.focus, cx);
         view
     }

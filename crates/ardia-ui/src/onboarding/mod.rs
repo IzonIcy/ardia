@@ -290,6 +290,7 @@ impl OnboardingWindowView {
             now,
         );
         view.backdrop.apply(window, now);
+        window.set_dispatch_fallback(&view.focus);
         window.focus(&view.focus, cx);
         view
     }
