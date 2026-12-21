@@ -391,6 +391,13 @@ test("the overflow resync names every TabInfo field and re-reads each engine val
   assert.deepEqual([...named].sort(), [...fields].sort());
   assert.match(resync, /self\.note_engine_zoom\(\s*engine_tab,\s*\*zoom_factor,\s*crate::engine_zoom::ZoomReport::Resync,?\s*\)/);
   assert.match(resync, /theme_color: engine_tints\s*\.then\(/);
+  assert.match(resync, /self\.resync_devtools\(&tab, engine_tab, \*has_dev_tools\);/);
+  assert.match(resync, /self\.resync_fullscreen\(&tab, \*fullscreen\);/);
+  assert.match(resync, /self\.resync_icon\(&tab, favicon_url\.as_deref\(\)\);/);
+  const desktop = production(read("crates/ardia-engine/src/desktop.rs"));
+  assert.match(desktop, /entry\.info\.favicon_url = url\.clone\(\);/);
+  assert.match(desktop, /entry\.info\.fullscreen = Some\(fullscreen\);/);
+  assert.match(desktop, /entry\.info\.has_dev_tools = \*open;/);
   assert.match(pump, /EngineEvent::ZoomChanged \{ tab, zoom \} => \{\s*self\.note_engine_zoom\(tab, zoom, crate::engine_zoom::ZoomReport::Event\);/);
   const reconcile = production(read(`${app}/reconcile.rs`));
   assert.match(reconcile, /ardia_state::zoom::to_send\(listed\.zoom, applied\.zoom\)/);

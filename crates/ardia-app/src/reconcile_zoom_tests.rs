@@ -144,3 +144,61 @@ fn a_resync_after_dropped_engine_events_refreshes_a_theme_color_whose_report_was
         .flatten();
     assert_eq!(theme, expected);
 }
+
+const ICON: &str = "https://a.example/new.svg";
+
+#[test]
+fn a_resync_after_dropped_engine_events_refreshes_the_icon_devtools_and_full_screen() {
+    let (world, tab, page) = hidden_page();
+    let listed = |world: &World| world.app.store().snapshot().tabs[&tab].clone();
+    world
+        .engine
+        .set_page_look(page, Some(ICON), None)
+        .expect("the page gets an icon");
+    world
+        .engine
+        .set_page_chrome(page, true, Some(true))
+        .expect("the page opens DevTools and goes full screen");
+    resync_after_dropped_events(&world);
+    assert_eq!(listed(&world).favicon.as_deref(), Some(ICON));
+    assert!(listed(&world).live.fullscreen);
+    assert!(world.app.devtools_open(&tab));
+
+    world
+        .engine
+        .set_page_chrome(page, false, Some(false))
+        .expect("the page closes DevTools and leaves full screen");
+    resync_after_dropped_events(&world);
+    assert!(!listed(&world).live.fullscreen);
+    assert!(!world.app.devtools_open(&tab));
+    assert_eq!(listed(&world).favicon.as_deref(), Some(ICON));
+}
+
+#[test]
+fn a_resync_keeps_what_an_engine_does_not_report() {
+    let (world, tab, page) = hidden_page();
+    let listed = |world: &World| world.app.store().snapshot().tabs[&tab].clone();
+    world.engine.emit(EngineEvent::FaviconChanged {
+        tab: page,
+        url: Some(ICON.into()),
+    });
+    world.pump();
+    world.app.dispatch_quietly(Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            fullscreen: Some(true),
+            ..PageUpdate::default()
+        },
+    });
+    world
+        .engine
+        .set_page_look(page, None, None)
+        .expect("the engine knows no icon");
+    world
+        .engine
+        .set_page_chrome(page, false, None)
+        .expect("the engine reports no full screen");
+    resync_after_dropped_events(&world);
+    assert_eq!(listed(&world).favicon.as_deref(), Some(ICON));
+    assert!(listed(&world).live.fullscreen);
+}

@@ -807,6 +807,7 @@ id NoOcclusionChecker(id, SEL) {
 namespace hosted {
 
 const void *const kHostedClassKey = &kHostedClassKey;
+const void *const kPageFullscreenKey = &kPageFullscreenKey;
 ArdiaHostedWindowHooks gHooks = {};
 std::atomic<bool> gActive{false};
 
@@ -1743,6 +1744,7 @@ static void RevealInsertedTab(ArdiaCoreWindow *window, ArdiaCoreTab *tab, ArdiaC
 }
 
 - (void)window:(ArdiaCoreWindow *)window tab:(ArdiaCoreTab *)tab didChangeFullscreen:(BOOL)fullscreen {
+  objc_setAssociatedObject(tab, kPageFullscreenKey, @(fullscreen), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   Emit(@{@"event" : @"fullscreen", @"window" : @(WindowIdent(window)), @"tab" : @(TabIdent(tab)), @"fullscreen" : @(fullscreen)});
 }
 
@@ -2880,6 +2882,7 @@ NSDictionary *TabInfo(ArdiaCoreTab *tab) {
     @"preferredSize" : @{@"width" : @(preferred.width), @"height" : @(preferred.height)},
     @"mediaCaptureSourceId" : tab.mediaCaptureSourceId ?: NSNull.null,
     @"hasDevTools" : @(tab.devToolsView != nil),
+    @"fullscreen" : objc_getAssociatedObject(tab, kPageFullscreenKey) ?: @NO,
   };
 }
 
