@@ -687,6 +687,140 @@ pub enum Action {
     },
 }
 
+impl Action {
+    pub(crate) fn runs_asleep(&self) -> bool {
+        matches!(
+            self,
+            Action::OpenWindow { .. }
+                | Action::OpenBackgroundWindow { .. }
+                | Action::CloseWindow { .. }
+                | Action::TearOffTabs { .. }
+                | Action::FocusWindow { .. }
+                | Action::SetWindowFrame { .. }
+                | Action::SetFullScreen { .. }
+                | Action::ToggleSidebar { .. }
+                | Action::SetSidebarPeeking { .. }
+                | Action::SetLastTabKeepsWindow { .. }
+                | Action::SetTabLayout { .. }
+                | Action::Dock { .. }
+                | Action::NewTab { .. }
+                | Action::ActivateTab { .. }
+                | Action::SelectTabAt { .. }
+                | Action::CycleTab { .. }
+                | Action::CloseTabs { .. }
+                | Action::ForgetTabs { .. }
+                | Action::CancelFreshTab { .. }
+                | Action::ReopenClosed { .. }
+                | Action::RestoreClosed { .. }
+                | Action::ClearRecentlyClosed { .. }
+                | Action::MoveTab { .. }
+                | Action::MoveTabs { .. }
+                | Action::SetPin { .. }
+                | Action::PinTabs { .. }
+                | Action::RenameTab { .. }
+                | Action::SetTabLiveItem { .. }
+                | Action::SetTabIcon { .. }
+                | Action::SetMuted { .. }
+                | Action::SetSiteMuted { .. }
+                | Action::SetZoom { .. }
+                | Action::SetEngine { .. }
+                | Action::MovePage { .. }
+                | Action::MarkPageMade { .. }
+                | Action::RequestAgain { .. }
+                | Action::Navigate { .. }
+                | Action::UpdatePage { .. }
+                | Action::SetPrompts { .. }
+                | Action::SleepTabs { .. }
+                | Action::ForgetPages { .. }
+                | Action::DuplicateTab { .. }
+                | Action::SelectTabs { .. }
+                | Action::ClearUnpinned { .. }
+                | Action::CloseDuplicateTabs { .. }
+                | Action::ArrangeTabs { .. }
+                | Action::CleanUpTabs { .. }
+                | Action::TidyTabs { .. }
+                | Action::UndoClear { .. }
+                | Action::CreateGroup { .. }
+                | Action::GroupTabs { .. }
+                | Action::UpdateGroup { .. }
+                | Action::AddToGroup { .. }
+                | Action::DropIntoGroup { .. }
+                | Action::RemoveFromGroups { .. }
+                | Action::Ungroup { .. }
+                | Action::CloseGroup { .. }
+                | Action::DeleteGroup { .. }
+                | Action::DuplicateGroup { .. }
+                | Action::NewNestedGroup { .. }
+                | Action::MoveGroupToWindow { .. }
+                | Action::MoveGroup { .. }
+                | Action::SplitTabs { .. }
+                | Action::OpenSplitPane { .. }
+                | Action::RemoveFromSplit { .. }
+                | Action::Unsplit { .. }
+                | Action::SwapPanes { .. }
+                | Action::ResizeSplit { .. }
+                | Action::RestackSplit { .. }
+                | Action::FlipSplit { .. }
+                | Action::ReverseSplit { .. }
+                | Action::FocusPane { .. }
+                | Action::MovePane { .. }
+                | Action::DropIntoSplit { .. }
+                | Action::SplitLinkTab { .. }
+                | Action::ReplaceSplitPane { .. }
+                | Action::PutTabInPane { .. }
+                | Action::RemoveEmptySplitPane { .. }
+                | Action::CreateProfile { .. }
+                | Action::CreateProfileAs { .. }
+                | Action::UpdateProfile { .. }
+                | Action::ReorderProfiles { .. }
+                | Action::CreateContainer { .. }
+                | Action::UpdateContainer { .. }
+                | Action::SetSyncMark { .. }
+                | Action::ForgetSyncRetired { .. }
+                | Action::RememberFolderLooks { .. }
+                | Action::ForgetFolderLooks { .. }
+                | Action::UpdateSettings { .. }
+                | Action::ApplySyncedSettings { .. }
+                | Action::InferSettings { .. }
+                | Action::SetShortcut { .. }
+                | Action::ResetShortcut { .. }
+                | Action::SetFind { .. }
+                | Action::SetPopover { .. }
+                | Action::SetCommandBar { .. }
+                | Action::OpenPeek { .. }
+                | Action::OpenPeekAt { .. }
+                | Action::ClosePeek { .. }
+                | Action::PromotePeek { .. }
+                | Action::PromotePeekBehind { .. }
+                | Action::PushToast { .. }
+                | Action::DismissToast { .. }
+                | Action::UpsertDownload { .. }
+                | Action::RemoveDownload { .. }
+                | Action::NoteEngineDownloadsListed { .. }
+                | Action::ForgetEngineRemovals { .. }
+                | Action::ClearDownloads { .. }
+                | Action::RecordVisit { .. }
+                | Action::UpdateVisit { .. }
+                | Action::RemoveHistory { .. }
+                | Action::RemoveHistoryPages { .. }
+                | Action::ClearHistory { .. }
+                | Action::RecordTypedRedirect { .. }
+                | Action::ReplaceHistory { .. }
+                | Action::AddBookmark { .. }
+                | Action::AddBookmarkAt { .. }
+                | Action::AddBookmarkFolder { .. }
+                | Action::MoveBookmark { .. }
+                | Action::MoveBookmarks { .. }
+                | Action::RenameBookmark { .. }
+                | Action::UpdateBookmark { .. }
+                | Action::RemoveBookmark { .. }
+                | Action::RemoveBookmarks { .. }
+                | Action::RestoreBookmarks { .. }
+                | Action::SetAirTraffic { .. }
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::windows::WindowKind;

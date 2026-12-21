@@ -11,7 +11,7 @@ const TILES: [&str; 2] = ["https://mail.example/", "https://chat.example/channel
 const GROUP: &str = "Work";
 const MEMBER: &str = "https://docs.example/";
 
-fn profile() -> ProfileId {
+pub(super) fn profile() -> ProfileId {
     ProfileId::new("default")
 }
 
@@ -278,7 +278,7 @@ fn window_of(m: &Mac) -> ardia_state::WindowId {
     shown.unwrap_or_else(|| open_win(&m.store, &profile(), None))
 }
 
-fn open_in(m: &Mac, url: &str) -> ardia_state::TabId {
+pub(super) fn open_in(m: &Mac, url: &str) -> ardia_state::TabId {
     let tab = NewTab {
         url: Some(url.into()),
         ..NewTab::default()
@@ -290,7 +290,7 @@ fn open_in(m: &Mac, url: &str) -> ardia_state::TabId {
     m.store.dispatch(act).unwrap().tab.unwrap()
 }
 
-fn pin_as(m: &Mac, url: &str, pin: TabPin) -> ardia_state::TabId {
+pub(super) fn pin_as(m: &Mac, url: &str, pin: TabPin) -> ardia_state::TabId {
     let tab = open_in(m, url);
     let act = Action::SetPin {
         tab: tab.clone(),

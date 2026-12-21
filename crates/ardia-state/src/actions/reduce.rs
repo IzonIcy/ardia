@@ -26,6 +26,9 @@ impl Tx<'_> {
                 "tear-off requires a separate transaction",
             ));
         }
+        if self.s.must_wake_for(&action) {
+            return Err(ActionError::Invalid("the saved session is still asleep"));
+        }
         let inserted = match &action {
             Action::NewTab { window, tab }
                 if tab.background && tab.opener.is_none() && tab.group.is_none() =>
@@ -65,21 +68,25 @@ impl BrowserState {
         if !self.is_asleep() {
             return self.reduce_loaded(action, now, ids);
         }
-        let asleep = self.reduce_loaded(action.clone(), now, ids);
-        if let Ok((next, _)) = &asleep
-            && !next.reaches_the_sleeping_session(self)
-        {
-            return asleep;
+        let mut refused = None;
+        if !self.must_wake_for(&action) {
+            match self.reduce_loaded(action.clone(), now, ids) {
+                Ok((next, out)) if !next.reaches_the_sleeping_session(self) => {
+                    return Ok((next, out));
+                }
+                Ok(_) => {}
+                Err(problem) => refused = Some(problem),
+            }
         }
-        let awake = self.awake(now, ids).unwrap_or_default();
+        let awake = self.awake(now).unwrap_or_default();
         match awake.reduce_loaded(action, now, ids) {
+            Ok((_, out)) if out.changes.is_empty() => Ok((self.clone(), out)),
             Ok((next, mut out)) => {
                 out.changes.topics = Topics::ALL;
                 out.changes.cosmetic_only = false;
                 Ok((next, out))
             }
-            Err(_) if asleep.is_err() => asleep,
-            Err(problem) => Err(problem),
+            Err(problem) => Err(refused.unwrap_or(problem)),
         }
     }
 
@@ -129,7 +136,11 @@ impl BrowserState {
             return Ok((next, out));
         }
         validate_batch_sidebars(&next, self)?;
-        Ok(next.settled_with(self, now, ids, Some(out), &sidebar_moves, window_restore))
+        let settled = next.settled_with(self, now, ids, Some(out), &sidebar_moves, window_restore);
+        if settled.0.reaches_the_sleeping_session(self) {
+            return Err(ActionError::Invalid("the saved session is still asleep"));
+        }
+        Ok(settled)
     }
 }
 

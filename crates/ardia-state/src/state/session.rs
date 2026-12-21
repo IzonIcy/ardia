@@ -82,6 +82,9 @@ const SESSION_BUDGET_BYTES: usize = crate::persistence::Limits::SESSION.max_byte
 
 impl BrowserState {
     pub fn session_json(&self) -> String {
+        if let Some(as_saved) = self.as_saved() {
+            return as_saved.session_json();
+        }
         let json = serde_json::to_string(&Session(self)).unwrap_or_else(|_| "{}".to_owned());
         if json.len() <= SESSION_BUDGET_BYTES {
             return json;

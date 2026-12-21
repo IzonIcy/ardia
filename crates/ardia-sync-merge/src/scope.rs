@@ -864,6 +864,9 @@ pub trait Adapter {
     fn apply_waits(&self) -> bool {
         false
     }
+    fn may_finish_joining(&self) -> bool {
+        true
+    }
 
     fn edited_at(&self, _value: &Value) -> Option<Millis> {
         None
@@ -2218,7 +2221,9 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         && state
             .await_since
             .is_some_and(|since| now() - since > options.damaged_give_up);
-    if !held_apply && (!awaiting || waited_out || (!held && state.seen.keys().any(|d| d != device)))
+    if !held_apply
+        && adapters.iter().all(|adapter| adapter.may_finish_joining())
+        && (!awaiting || waited_out || (!held && state.seen.keys().any(|d| d != device)))
     {
         state.joined = true;
         state.await_remote = None;

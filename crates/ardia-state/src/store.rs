@@ -213,7 +213,7 @@ pub fn load_state(
             let loaded = session::load(dir, options, now, |data| {
                 match options.private_window_only {
                     true => BrowserState::asleep_from(data, now),
-                    false => BrowserState::hydrate(data, now),
+                    false => BrowserState::restored(data, now),
                 }
             });
             let downloads = match downloads {
@@ -308,7 +308,8 @@ impl BrowserStore {
             true,
             Some(Arc::clone(files.dir().fence())),
         );
-        let pin_guard = PinGuard::new(shared.state.load_full());
+        let loaded = shared.state.load_full();
+        let pin_guard = PinGuard::new(loaded.awake(now).map_or(loaded, Arc::new));
         let worker = Arc::clone(&shared);
         let persister = std::thread::Builder::new()
             .name("ardia-state-save".into())
@@ -444,6 +445,9 @@ impl BrowserStore {
     }
 
     pub fn dispatch_batch(&self, actions: Vec<Action>) -> Result<Outcome, ActionError> {
+        if self.read(|state| actions.iter().any(|action| state.must_wake_for(action))) {
+            self.wake_session();
+        }
         self.dispatch_batch_with(|tx| {
             for action in actions {
                 tx.run_batch_action(action)?;
@@ -539,7 +543,7 @@ impl BrowserStore {
     }
 
     fn wake_from(&self, current: &BrowserState, stamp: UpdateStamp) -> bool {
-        let Some(awake) = current.awake((self.clock)(), &self.shared.ids) else {
+        let Some(awake) = current.awake((self.clock)()) else {
             return false;
         };
         self.install(current, awake, stamp);

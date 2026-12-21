@@ -483,6 +483,9 @@ fn until_joined(
 }
 
 pub fn prepare_scope(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
+    if cx.host.state().is_asleep() {
+        return;
+    }
     open_tabs::prepare(cx, profile, state);
     keep_folds(cx, profile, state);
 }

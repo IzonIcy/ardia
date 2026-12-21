@@ -349,13 +349,19 @@ pub struct UntilJoined {
     pub profile: ProfileId,
 }
 
+impl UntilJoined {
+    fn session_asleep(&self) -> bool {
+        self.cx.host.state().is_asleep()
+    }
+}
+
 impl Adapter for UntilJoined {
     fn prefix(&self) -> &str {
         self.adapter.prefix()
     }
 
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
-        if pinned::claims::joining(cx.state()) {
+        if pinned::claims::joining(cx.state()) || self.session_asleep() {
             return None;
         }
         self.adapter.extract(cx)
@@ -372,7 +378,11 @@ impl Adapter for UntilJoined {
     }
 
     fn apply_waits(&self) -> bool {
-        self.adapter.apply_waits()
+        self.session_asleep() || self.adapter.apply_waits()
+    }
+
+    fn may_finish_joining(&self) -> bool {
+        !self.session_asleep()
     }
 
     fn edited_at(&self, value: &Value) -> Option<i64> {
@@ -495,6 +505,10 @@ impl Adapter for Refreshing {
 
     fn apply_waits(&self) -> bool {
         self.adapter.apply_waits()
+    }
+
+    fn may_finish_joining(&self) -> bool {
+        self.adapter.may_finish_joining()
     }
 
     fn edited_at(&self, value: &Value) -> Option<i64> {
