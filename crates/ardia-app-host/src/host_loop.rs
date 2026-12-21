@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use std::thread::ThreadId;
 use std::time::Duration;
 
+use ardia_engine::NativeViewHandle;
 use ardia_engine::engine_api::{
     ARDIA_ENGINE_FD_READABLE, ARDIA_ENGINE_FD_WRITABLE, ARDIA_ENGINE_OK,
     ARDIA_ENGINE_SURFACE_WAYLAND, ARDIA_ENGINE_SURFACE_X11, ArdiaEngineApi, ArdiaEngineDisplay,
@@ -53,6 +54,7 @@ thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
     static DISPLAY_DISPATCH: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
     static NATIVE_NOTICES: RefCell<Option<NoticeWatch>> = const { RefCell::new(None) };
+    static NOTICE_WATCH_DUE: Cell<bool> = const { Cell::new(false) };
 }
 
 struct NoticeWatch {
@@ -101,7 +103,15 @@ unsafe extern "C" fn native_notice(_context: *mut c_void, json: *const c_char) {
         return;
     };
     if let Some(notice) = notice
-        && catch_unwind(AssertUnwindSafe(|| (watch.notice)(notice))).is_err()
+        && catch_unwind(AssertUnwindSafe(|| {
+            if let NativeViewNotice::Gone(page) = notice {
+                ardia_app::hosted_desktop::page_view_gone(NativeViewHandle(
+                    page as usize as *mut c_void,
+                ));
+            }
+            (watch.notice)(notice);
+        }))
+        .is_err()
     {
         log::error!("a GPUI native view notice panicked on the engine's loop");
     }
@@ -117,12 +127,13 @@ unsafe extern "C" fn native_notice(_context: *mut c_void, json: *const c_char) {
         return;
     }
     if let Some(table) = table {
+        NOTICE_WATCH_DUE.set(true);
         let rearm = Rc::downgrade(&table);
         table.post_task(
             Duration::ZERO,
             Box::new(move || {
                 if let Some(table) = rearm.upgrade() {
-                    table.ask_for_native_notice();
+                    table.settle_native_view_notices();
                 }
             }),
         );
@@ -604,6 +615,12 @@ impl HostLoop for TableLoop {
         }
     }
 
+    fn settle_native_view_notices(&self) {
+        while NOTICE_WATCH_DUE.replace(false) {
+            self.ask_for_native_notice();
+        }
+    }
+
     fn native_view_attached(&self, window: u64, view: u64, generation: u64, attached: bool) {
         if window == 0 || view == 0 || self.wayland_display.is_none() {
             return;
@@ -763,5 +780,161 @@ mod tests {
                 .join()
                 .unwrap()
         );
+    }
+
+    #[derive(Default)]
+    struct FakeEngine {
+        notices: std::collections::VecDeque<String>,
+        watch: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+        tasks: std::collections::VecDeque<(unsafe extern "C" fn(*mut c_void), *mut c_void)>,
+    }
+
+    thread_local! {
+        static ENGINE: RefCell<FakeEngine> = RefCell::default();
+    }
+
+    fn deliver_notice() {
+        let ready = ENGINE.with_borrow_mut(|engine| {
+            let watch = engine.watch?;
+            let notice = engine.notices.pop_front()?;
+            engine.watch = None;
+            Some((watch, notice))
+        });
+        if let Some((watch, notice)) = ready {
+            let notice = CString::new(notice).unwrap();
+            unsafe { watch(std::ptr::null_mut(), notice.as_ptr()) };
+        }
+    }
+
+    unsafe extern "C" fn engine_call(
+        verb: *const c_char,
+        _args: *const c_char,
+        _window: u64,
+        reply: unsafe extern "C" fn(*mut c_void, *const c_char),
+        _context: *mut c_void,
+    ) {
+        assert_eq!(unsafe { CStr::from_ptr(verb) }, c"wayland.watchPages");
+        ENGINE.with_borrow_mut(|engine| engine.watch = Some(reply));
+        deliver_notice();
+    }
+
+    unsafe extern "C" fn engine_post(
+        _delay: u64,
+        task: unsafe extern "C" fn(*mut c_void),
+        context: *mut c_void,
+    ) -> i32 {
+        ENGINE.with_borrow_mut(|engine| engine.tasks.push_back((task, context)));
+        ARDIA_ENGINE_OK
+    }
+
+    unsafe extern "C" fn no_watch(
+        _fd: i32,
+        _interest: u32,
+        _ready: unsafe extern "C" fn(*mut c_void, i32, u32),
+        _context: *mut c_void,
+    ) -> u64 {
+        0
+    }
+
+    unsafe extern "C" fn no_unwatch(_watch: u64) {}
+
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        PageCommits,
+        PageCloses,
+        PageOpensAtTheSameAddress,
+        TaskRuns,
+        FrameDraws,
+    }
+
+    const STEPS: [Step; 5] = [
+        Step::PageCommits,
+        Step::PageCloses,
+        Step::PageOpensAtTheSameAddress,
+        Step::TaskRuns,
+        Step::FrameDraws,
+    ];
+
+    fn fake_table() -> Rc<TableLoop> {
+        ENGINE.take();
+        NATIVE_NOTICES.take();
+        NOTICE_WATCH_DUE.set(false);
+        REGISTRY.with_borrow_mut(|registry| registry.tasks.clear());
+        let table = Rc::new(TableLoop {
+            post_task: engine_post,
+            watch_fd: no_watch,
+            unwatch_fd: no_unwatch,
+            wayland_display: Some(unsafe { HostWaylandDisplay::new(NonNull::dangling()) }),
+            set_display_dispatch: None,
+            host_call: Some(engine_call),
+            detach_window: None,
+            stopped: Cell::new(false),
+            this: RefCell::new(Weak::new()),
+        });
+        *table.this.borrow_mut() = Rc::downgrade(&table);
+        table
+    }
+
+    fn play(steps: &[Step]) {
+        let table = fake_table();
+        let held: Rc<Cell<Option<u32>>> = Rc::default();
+        table.watch_native_views(Box::new({
+            let held = held.clone();
+            move |notice| {
+                if matches!(notice, NativeViewNotice::Gone(_)) {
+                    held.set(None);
+                }
+            }
+        }));
+        let mut page = Some(0);
+        let mut opened = 0;
+        let send = |notice: &str| {
+            ENGINE.with_borrow_mut(|engine| engine.notices.push_back(notice.to_owned()));
+            deliver_notice();
+        };
+        for step in steps {
+            match step {
+                Step::PageCommits if page.is_some() => {
+                    send(r#"{"page":"9","event":"committed","seq":"1"}"#);
+                }
+                Step::PageCloses if page.is_some() => {
+                    page = None;
+                    send(r#"{"page":"9","event":"gone"}"#);
+                }
+                Step::PageOpensAtTheSameAddress if page.is_none() => {
+                    opened += 1;
+                    page = Some(opened);
+                }
+                Step::TaskRuns => {
+                    let task = ENGINE.with_borrow_mut(|engine| engine.tasks.pop_front());
+                    if let Some((task, context)) = task {
+                        unsafe { task(context) };
+                    }
+                }
+                Step::FrameDraws => {
+                    table.settle_native_view_notices();
+                    assert!(
+                        held.get().is_none() || held.get() == page,
+                        "a frame used page {:?} while the engine had {page:?}: {steps:?}",
+                        held.get()
+                    );
+                    held.set(page);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn no_order_of_commits_closes_tasks_and_frames_draws_a_page_the_engine_destroyed() {
+        const LENGTH: u32 = 6;
+        let choices = STEPS.len();
+        for sequence in 0..choices.pow(LENGTH) {
+            let steps: Vec<Step> = (0..LENGTH)
+                .map(|at| STEPS[sequence / choices.pow(at) % choices])
+                .collect();
+            play(&steps);
+        }
+        fake_table();
     }
 }

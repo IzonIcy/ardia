@@ -9,3 +9,5 @@ pub(crate) fn remember_own_executable() {}
 pub(crate) fn sync_native_messaging(_: &LaunchConfig) -> Option<Box<dyn Any>> {
     None
 }
+
+pub(crate) fn settle_page_notices() {}

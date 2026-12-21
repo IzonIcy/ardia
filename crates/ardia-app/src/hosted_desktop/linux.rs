@@ -9,3 +9,7 @@ pub(crate) fn sync_native_messaging(config: &LaunchConfig) -> Option<Box<dyn Any
     crate::native_messaging::sync_at_launch(&config.chromium_data_dir())
         .map(|watch| Box::new(watch) as Box<dyn Any>)
 }
+
+pub(crate) fn settle_page_notices() {
+    gpui_platform::settle_native_view_notices();
+}

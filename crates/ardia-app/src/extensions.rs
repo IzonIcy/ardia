@@ -1085,6 +1085,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn popup_view(&self, window: &WindowId) -> Option<ExtensionPopupView> {
+        crate::platform::hosted_desktop::settle_page_notices();
         let entry = self.bridge.lock().popups.get(window).cloned()?;
         if self.shown_tab(window).as_ref() != Some(&entry.opened_on) {
             self.defer_popup_close(window, entry.engine_tab);
@@ -1561,6 +1562,7 @@ impl AppCoordinator {
         &self,
         window: &WindowId,
     ) -> Option<ardia_ui::host_data::SidePanelView> {
+        crate::platform::hosted_desktop::settle_page_notices();
         let page = self.panel_page(window);
         let stale = self
             .bridge

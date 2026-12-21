@@ -55,7 +55,7 @@ pub fn attached_windows_application(
 ))]
 pub use gpui_linux::{
     ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch, HostWaylandDisplay, NativeViewFrame,
-    NativeViewNotice,
+    NativeViewNotice, settle_native_view_notices,
 };
 
 #[cfg(all(

@@ -13,6 +13,7 @@ use crate::keybindings::RunReservedCommand;
 struct Owned {
     window: WindowId,
     view: NativeView,
+    retired_seen: u64,
     corners: Option<Corners<Pixels>>,
     hole: Corners<Pixels>,
 }
@@ -174,6 +175,27 @@ fn release(pointer: usize, owner: WindowId, cx: &mut App) -> bool {
     false
 }
 
+fn let_go_of_a_reused_address(pointer: usize, cx: &mut App) {
+    let latest = RETIRED_LATEST.load(std::sync::atomic::Ordering::Acquire);
+    let checked = cx
+        .try_global::<NativeOwners>()
+        .and_then(|owners| owners.views.get(&pointer))
+        .is_none_or(|owned| owned.retired_seen == latest);
+    if checked {
+        return;
+    }
+    let views = &mut cx.global_mut::<NativeOwners>().views;
+    let gone = views.get_mut(&pointer).is_some_and(|owned| {
+        let (latest, retired) = retired_since(owned.retired_seen);
+        owned.retired_seen = latest;
+        retired.contains(&pointer)
+    });
+    if gone {
+        let gone = views.remove(&pointer);
+        drop(gone);
+    }
+}
+
 impl NativeViews {
     pub fn attach(
         &mut self,
@@ -199,6 +221,7 @@ impl NativeViews {
             self.slots.remove(&slot);
             release(previous, me, cx);
         }
+        let_go_of_a_reused_address(pointer, cx);
         let existing = cx
             .try_global::<NativeOwners>()
             .and_then(|owners| owners.views.get(&pointer))
@@ -243,6 +266,7 @@ impl NativeViews {
             Owned {
                 window: me,
                 view: view.clone(),
+                retired_seen: RETIRED_LATEST.load(std::sync::atomic::Ordering::Acquire),
                 corners: None,
                 hole: Corners::default(),
             },

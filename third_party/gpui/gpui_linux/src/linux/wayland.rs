@@ -15,6 +15,7 @@ pub(crate) use native_views::{
     PlacementShown, WaylandNativeViews, attached_host, forget_shell, native_view_of_surface,
     placement_shown, remember_shell, set_attached_host,
 };
+pub(crate) use native_views::settle_attached_host;
 pub use native_views::{WaylandShellSurfaces, wayland_shell_surfaces};
 
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
