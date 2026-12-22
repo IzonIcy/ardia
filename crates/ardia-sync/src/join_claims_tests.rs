@@ -453,6 +453,67 @@ fn a_parked_pin_takes_the_row_the_other_computer_put_it_in() {
 }
 
 #[test]
+fn a_parked_pin_takes_the_tile_folder_the_other_computer_put_it_in() {
+    let (onto, member) = ("https://folder.example/", "https://folder-member.example/");
+    let (_a, b, _folder) = joined(
+        |a| {
+            let host = pin_as(a, onto, TabPin::TILE);
+            let tab = pin_as(a, member, TabPin::TILE);
+            let act = Action::AddToTileFolder {
+                tabs: vec![tab],
+                onto: host,
+                before: None,
+            };
+            a.store.dispatch(act).unwrap();
+        },
+        |b| {
+            open_win(&b.store, &profile(), None);
+            park_tile(b, onto);
+        },
+    );
+    let folder_on = |m: &Mac| -> Vec<Option<String>> {
+        let s = m.store.snapshot();
+        let mut keys: Vec<Option<String>> = s
+            .tabs
+            .values()
+            .filter(|t| t.pin.is_some())
+            .filter(|t| t.url == onto || t.pinned_url.as_deref() == Some(onto))
+            .map(|t| {
+                t.pin
+                    .as_ref()
+                    .and_then(TabPin::folder)
+                    .map(|f| f.id.clone())
+            })
+            .collect();
+        for p in s
+            .persisted
+            .parked_pins
+            .get(&profile())
+            .into_iter()
+            .flat_map(|p| &p.tabs)
+        {
+            if p.snapshot.pinned_url.as_deref() == Some(onto) || p.snapshot.url == onto {
+                keys.push(
+                    p.snapshot
+                        .pin
+                        .as_ref()
+                        .and_then(TabPin::folder)
+                        .map(|f| f.id.clone()),
+                );
+            }
+        }
+        keys
+    };
+    let folders = folder_on(&b);
+    assert_eq!(folders.len(), 1, "{}: {folders:?}", b.name);
+    assert!(
+        folders[0].is_some(),
+        "{}: the parked pin did not take the folder: {folders:?}",
+        b.name
+    );
+}
+
+#[test]
 fn pins_on_two_routes_of_one_hash_routed_app_stay_two_pins() {
     let (inbox, settings) = (
         "https://app.example/#/inbox",
