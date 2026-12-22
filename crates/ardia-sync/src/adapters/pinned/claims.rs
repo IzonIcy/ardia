@@ -259,12 +259,6 @@ fn claim_pins(
         .collect()
 }
 
-/// The row and tile-folder the other computer had for a key this one just took.
-///
-/// The presentation adapters run before the claim, so they acknowledge a parked
-/// pin under the id it was parked with. Once the pin takes the other computer's
-/// key, nothing carries that key's row or folder across, and the pin keeps
-/// whatever it was parked as.
 fn adopt_presentation<'a>(
     s: &mut BrowserState,
     profile: &ProfileId,

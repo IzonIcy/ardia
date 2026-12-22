@@ -204,7 +204,6 @@ pub const TILE: i64 = 0;
 pub const PIN_HOME: &str = "pgh:";
 pub const PIN_LETTERS: &str = "plet:";
 pub const TILE_FOLDER: &str = "tilefold:";
-/// The scope prefix that holds every tile-folder key, for a filtered view.
 pub const TILE_FOLDER_PREFIX: &str = "tilefold";
 pub const FOLDER_NAME: &str = "tilefold:n:";
 
